@@ -58,6 +58,13 @@ lessons carry a verified `source:` URL (see
       placement = every other node silently drops the traffic]
 - [x] 13.incident-ip-exhaustion [REAL loveholidays, reading: per-node CIDR
       blocks cap the cluster long before the pod count does]
+- [ ] backlog: hubble-flows [☁ iximiuz-only lab: needs Cilium as the CNI;
+      local kind's kindnet does not enforce NetworkPolicy]. `orders` cannot
+      reach `orders-db:5432`, and the policy reads as allowing it. Check: the
+      drop is named from `hubble observe --verdict DROPPED` with its policy
+      verdict, and the fix lets the flow through while a pod without the
+      label is still dropped (wrong fix: allow the whole namespace). Handed
+      over from devopslings module 30.
 
 ## Module 5 — Scheduling & Placement
 - [x] 1.incident-same-node [REAL Moonlight] · [x] 2.taints-tolerations
