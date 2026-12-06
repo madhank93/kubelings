@@ -51,6 +51,9 @@ tasks:
     machine: cplane-01
     run: |
       NS=kubelings
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=log-shipper' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       # Every container must now declare a memory LIMIT (the node's protection).
       missing=$(kubectl -n "$NS" get pods -l app=log-shipper \
         -o jsonpath='{range .items[*]}{.spec.containers[0].resources.limits.memory}{"\n"}{end}' 2>/dev/null \

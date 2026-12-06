@@ -63,6 +63,9 @@ tasks:
       if [ -z "$desired" ] || [ "${avail:-0}" -lt "$desired" ]; then
         echo "not yet: orders Deployment not Available (${avail:-0}/${desired:-?}) — still crashlooping?"; exit 1
       fi
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=orders' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       # Pods must be stable, not merely mid-backoff.
       restarts=$(kubectl -n "$NS" get pods -l app=orders \
         -o jsonpath='{range .items[*]}{.status.containerStatuses[*].restartCount}{"\n"}{end}' 2>/dev/null \

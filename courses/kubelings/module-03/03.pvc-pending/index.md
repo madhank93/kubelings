@@ -74,6 +74,9 @@ tasks:
       if [ "${avail:-0}" -lt 1 ]; then
         echo "not yet: analytics not Available"; exit 1
       fi
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=analytics' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       pod=$(kubectl -n "$NS" get pods -l app=analytics -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
       if ! kubectl -n "$NS" exec "$pod" -- sh -c 'touch /data/.write-test && rm /data/.write-test' 2>/dev/null; then
         echo "not yet: /data is not writable inside the analytics pod"; exit 1

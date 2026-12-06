@@ -68,6 +68,9 @@ tasks:
     machine: cplane-01
     run: |
       NS=kubelings
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app in (pay-core,batch-reindex)' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       qos_pay=$(kubectl -n "$NS" get pods -l app=pay-core \
         -o jsonpath='{.items[0].status.qosClass}' 2>/dev/null)
       if [ "$qos_pay" != "Guaranteed" ]; then

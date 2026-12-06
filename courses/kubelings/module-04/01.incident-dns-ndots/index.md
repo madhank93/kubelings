@@ -66,6 +66,9 @@ tasks:
       if [ -z "$desired" ] || [ "${avail:-0}" -lt "$desired" ]; then
         echo "not yet: checkout Deployment not Available (${avail:-0}/${desired:-?})"; exit 1
       fi
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=checkout' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       pod=$(kubectl -n "$NS" get pods -l app=checkout -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
       if [ -z "$pod" ]; then
         echo "not yet: no checkout pods found"; exit 1

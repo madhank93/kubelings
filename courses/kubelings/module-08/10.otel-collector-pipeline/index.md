@@ -168,13 +168,21 @@ tasks:
         tracing-backend:4317|tracing-backend.kubelings*:4317) : ;;
         *) echo "not yet: exporter endpoint is '$ep' — what Service actually fronts Jaeger in this namespace?"; exit 1 ;;
       esac
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=otel-collector' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       # Did the fixed config actually reach the running pod? (ConfigMap edits
       # don't restart deployments.)
       if kubectl -n "$NS" logs deploy/otel-collector --tail=30 2>/dev/null | grep -qi "connection error\|transient failure\|failed to resolve\|Exporting failed"; then
         echo "not yet: the running collector still logs export failures — did you restart it after fixing the ConfigMap? (kubectl rollout restart)"; exit 1
       fi
       # Traces must have landed: ask Jaeger's query API for known services.
-      svcs=$(kubectl get --raw "/api/v1/namespaces/$NS/services/tracing-backend:16686/proxy/api/services" 2>/dev/null)
+      # The span source reconnects and batches after a restart, so allow a minute.
+      for _ in $(seq 1 12); do
+        svcs=$(kubectl get --raw "/api/v1/namespaces/$NS/services/tracing-backend:16686/proxy/api/services" 2>/dev/null)
+        case "$svcs" in *checkout*) break ;; esac
+        sleep 5
+      done
       case "$svcs" in
         *checkout*) : ;;
         *) echo "not yet: Jaeger has no 'checkout' service — spans aren't arriving; check collector logs end to end"; exit 1 ;;
