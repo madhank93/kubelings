@@ -45,13 +45,14 @@ tasks:
       echo "sensor per node; this pulls the probe, ~1-2 min..."
       "$HELM" repo add falcosecurity https://falcosecurity.github.io/charts >/dev/null 2>&1 || true
       "$HELM" repo update >/dev/null 2>&1 || true
-      "$HELM" install falco falcosecurity/falco \
+      "$HELM" upgrade --install falco falcosecurity/falco \
         --namespace falco --create-namespace \
         -f /tmp/falco-values.yaml >/dev/null
 
       kubectl -n falco rollout status ds/falco --timeout=300s
 
-      # A container for the learner to exec into.
+      # A fresh container for the learner to exec into.
+      kubectl delete pod alarm-test --ignore-not-found --wait=true >/dev/null
       kubectl run alarm-test --image=busybox:1.36 --restart=Never \
         -- sleep 3600 >/dev/null 2>&1 || true
       kubectl wait --for=condition=Ready pod/alarm-test --timeout=60s >/dev/null 2>&1 || true

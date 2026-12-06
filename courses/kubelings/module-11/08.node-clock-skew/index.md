@@ -28,8 +28,14 @@ tasks:
       # Jump the clock forward past the validity window of the 1-year kubelet /
       # API-server certs. To the kubelet, those certs now look EXPIRED, so its
       # TLS to the API server fails and node-01 falls out of the cluster.
-      if ! date -s '+400 days' >/dev/null 2>&1; then
-        timedatectl set-time "$(date -d '+400 days' '+%Y-%m-%d %H:%M:%S')" >/dev/null 2>&1 || true
+      # A re-run while the clock is still ahead (not stepped back below the
+      # mark) leaves it alone rather than stacking another 400 days.
+      MARK=/root/kubelings-clock-skewed
+      if [ ! -s "$MARK" ] || [ "$(date +%s)" -lt "$(cat "$MARK")" ]; then
+        if ! date -s '+400 days' >/dev/null 2>&1; then
+          timedatectl set-time "$(date -d '+400 days' '+%Y-%m-%d %H:%M:%S')" >/dev/null 2>&1 || true
+        fi
+        date +%s >"$MARK"
       fi
 
       systemctl restart kubelet >/dev/null 2>&1 || true

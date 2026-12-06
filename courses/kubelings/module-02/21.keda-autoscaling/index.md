@@ -21,7 +21,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # KEDA, pinned official release manifest.
       kubectl apply --server-side --force-conflicts -f \
         https://github.com/kedacore/keda/releases/download/v2.20.1/keda-2.20.1.yaml

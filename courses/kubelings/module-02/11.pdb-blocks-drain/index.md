@@ -20,7 +20,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # Make sure no node is left cordoned from a previous attempt.
       for n in $(kubectl get nodes -o name); do kubectl uncordon "${n#node/}" >/dev/null 2>&1 || true; done
       kubectl apply -n "$NS" -f - <<'YAML'

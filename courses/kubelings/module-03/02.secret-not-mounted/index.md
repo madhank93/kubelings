@@ -20,7 +20,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # The real Secret (as the cert-rotation job names it):
       kubectl -n "$NS" create secret generic gateway-tls-cert \
         --from-literal=tls.crt="FAKE-CERT-FOR-LESSON" \
