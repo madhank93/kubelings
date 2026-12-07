@@ -23,7 +23,8 @@ tasks:
       MAN=/etc/kubernetes/manifests/etcd.yaml
       BASE=/root/kubelings-etcd-baseline.yaml
       KC=/etc/kubernetes/admin.conf
-      cp "$MAN" "$BASE"
+      # Taken once, so a re-run never snapshots the lowered quota.
+      [ -e "$BASE" ] || cp "$MAN" "$BASE"
 
       ectl() {
         kubectl --kubeconfig="$KC" -n kube-system exec etcd-cplane-01 -c etcd -- \

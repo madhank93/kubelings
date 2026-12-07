@@ -20,7 +20,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       kubectl -n "$NS" create configmap pricing-config \
         --from-literal=currency=EUR --from-literal=tax_rate=0.19 \
         --dry-run=client -o yaml | kubectl apply -f -
@@ -66,6 +69,9 @@ tasks:
           -o jsonpath='{.items[0].status.containerStatuses[0].state.waiting.reason}' 2>/dev/null)
         echo "not yet: pricing not Available (waiting: ${reason:-unknown}) — describe the pod"; exit 1
       fi
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=pricing' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       pod=$(kubectl -n "$NS" get pods -l app=pricing -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
       tax=$(kubectl -n "$NS" exec "$pod" -- sh -c 'echo $TAX_RATE' 2>/dev/null)
       if [ "$tax" != "0.19" ]; then

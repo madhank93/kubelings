@@ -24,8 +24,9 @@ tasks:
       BASE=/root/kubelings-apiserver-baseline.yaml
 
       # Safety net + baseline. The drill is to FIND and remove the bad flag, but
-      # a pristine copy means a botched edit is never fatal.
-      cp "$MAN" "$BASE"
+      # a pristine copy means a botched edit is never fatal. Taken once, so a
+      # re-run never snapshots an already broken manifest.
+      [ -e "$BASE" ] || cp "$MAN" "$BASE"
 
       # Inject a flag kube-apiserver doesn't recognise, right after the binary
       # name. It will exit immediately at startup — the kubelet keeps recreating

@@ -21,7 +21,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # A memory-hungry workload with requests but NO limit -> Burstable, free to
       # grow until the node itself is starved (node-level OOM, not pod OOM).
       kubectl apply -n "$NS" -f - <<'YAML'
@@ -51,6 +54,9 @@ tasks:
     machine: cplane-01
     run: |
       NS=kubelings
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=log-shipper' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       # Every container must now declare a memory LIMIT (the node's protection).
       missing=$(kubectl -n "$NS" get pods -l app=log-shipper \
         -o jsonpath='{range .items[*]}{.spec.containers[0].resources.limits.memory}{"\n"}{end}' 2>/dev/null \

@@ -22,7 +22,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # checkout talks to an external payments API on every request.
       # Default dnsPolicy: ClusterFirst gives it ndots:5 + long search path:
       # every lookup of the external name fans out into ~10 queries.
@@ -66,6 +69,9 @@ tasks:
       if [ -z "$desired" ] || [ "${avail:-0}" -lt "$desired" ]; then
         echo "not yet: checkout Deployment not Available (${avail:-0}/${desired:-?})"; exit 1
       fi
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=checkout' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       pod=$(kubectl -n "$NS" get pods -l app=checkout -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
       if [ -z "$pod" ]; then
         echo "not yet: no checkout pods found"; exit 1

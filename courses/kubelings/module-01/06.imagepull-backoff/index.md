@@ -19,7 +19,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       kubectl apply -n "$NS" -f - <<'YAML'
       apiVersion: apps/v1
       kind: Deployment
@@ -54,6 +57,9 @@ tasks:
       if [ -z "$desired" ] || [ "${avail:-0}" -lt "$desired" ]; then
         echo "not yet: frontend not Available (${avail:-0}/${desired:-?}) — check the image events"; exit 1
       fi
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app=frontend' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       bad=$(kubectl -n "$NS" get pods -l app=frontend \
         -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{"\n"}{end}' 2>/dev/null \
         | grep -cE 'ImagePull|ErrImage' || true)

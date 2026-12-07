@@ -27,7 +27,9 @@ tasks:
       # kubelet's extra-args file. kubeadm splices $KUBELET_EXTRA_ARGS (sourced
       # from here) into the kubelet ExecStart, so it now dies at startup with
       # "unknown flag" and systemd holds it in a crash loop.
-      cp "$DEF" "$BASE"
+      # The backup is taken once, so a re-run starts again from the original.
+      [ -e "$BASE" ] || cp "$DEF" "$BASE"
+      cp "$BASE" "$DEF"
       if grep -q '^KUBELET_EXTRA_ARGS=' "$DEF"; then
         sed -i 's|^KUBELET_EXTRA_ARGS=.*|KUBELET_EXTRA_ARGS=--kubelings-nonexistent-flag=1|' "$DEF"
       else

@@ -22,7 +22,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       kubectl -n "$NS" delete svc -l app.kubernetes.io/managed-by=cells --ignore-not-found >/dev/null 2>&1 || true
 
       kubectl apply -n "$NS" -f - <<'YAML'

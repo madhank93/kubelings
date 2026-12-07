@@ -21,7 +21,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # Kyverno, pinned v1.18.2 official manifest (idempotent re-apply).
       kubectl apply -f https://github.com/kyverno/kyverno/releases/download/v1.18.2/install.yaml --server-side --force-conflicts
       kubectl -n kyverno rollout status deploy/kyverno-admission-controller --timeout=180s

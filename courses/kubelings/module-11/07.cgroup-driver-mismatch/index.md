@@ -25,8 +25,8 @@ tasks:
       BASE=/root/kubelings-cgroup-baseline
 
       # Record the original driver so the lesson is undoable and the check has a
-      # reference point.
-      { echo "kubelet=$(grep -E '^cgroupDriver:' "$KCFG" 2>/dev/null | awk '{print $2}')";
+      # reference point. Recorded once: a re-run would record the broken state.
+      [ -s "$BASE" ] || { echo "kubelet=$(grep -E '^cgroupDriver:' "$KCFG" 2>/dev/null | awk '{print $2}')";
         echo "containerd=$(containerd config dump 2>/dev/null | grep -iE 'SystemdCgroup' | head -1 | awk -F= '{gsub(/ /,"",$2);print $2}')";
       } >"$BASE"
       chmod 600 "$BASE"

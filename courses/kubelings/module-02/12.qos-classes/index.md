@@ -20,7 +20,10 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+      # Start from an empty namespace: setup also runs on a lab that already ran it.
+      kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
+      kubectl create namespace "$NS"
+      kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       kubectl apply -n "$NS" -f - <<'YAML'
       apiVersion: apps/v1
       kind: Deployment
@@ -68,6 +71,9 @@ tasks:
     machine: cplane-01
     run: |
       NS=kubelings
+      # A replaced ReplicaSet's pods linger while terminating; wait them out first.
+      old=$(kubectl -n "$NS" get pods -l 'app in (pay-core,batch-reindex)' -o jsonpath='{.items[?(@.metadata.deletionTimestamp)].metadata.name}' 2>/dev/null)
+      [ -z "$old" ] || kubectl -n "$NS" wait --for=delete pod $old --timeout=40s >/dev/null 2>&1
       qos_pay=$(kubectl -n "$NS" get pods -l app=pay-core \
         -o jsonpath='{.items[0].status.qosClass}' 2>/dev/null)
       if [ "$qos_pay" != "Guaranteed" ]; then
