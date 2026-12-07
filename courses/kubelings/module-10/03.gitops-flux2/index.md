@@ -41,6 +41,9 @@ tasks:
       kubectl -n flux-system delete networkpolicy --all --ignore-not-found
       kubectl -n flux-system rollout status deploy/source-controller --timeout=180s
       kubectl -n flux-system rollout status deploy/kustomize-controller --timeout=180s
+      # Fresh CRDs can lag the API's discovery; applying a CR too early fails.
+      kubectl wait --for=condition=Established --timeout=60s \
+        crd/gitrepositories.source.toolkit.fluxcd.io crd/kustomizations.kustomize.toolkit.fluxcd.io
       kubectl apply -f - <<'YAML'
       apiVersion: source.toolkit.fluxcd.io/v1
       kind: GitRepository
