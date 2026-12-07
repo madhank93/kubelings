@@ -31,6 +31,12 @@ auto-approved by default**, so every one waits Pending for a human. That's the
 CSR that lands in your lap — along with anything else that doesn't match an
 auto-approval rule. A Pending CSR is a node stuck at the door.
 
+(k3s, which this lab runs, skips the CSR API for its own nodes: the k3s
+supervisor issues each kubelet's client and serving certs directly to an
+agent holding the cluster token. The CSR flow is still there for everything
+else — kubeadm nodes, `serverTLSBootstrap` kubelets, workloads asking for
+certs — and `init` submits one shaped exactly like a kubeadm kubelet's.)
+
 ## Reading a CSR before you sign it
 
 Approving a CSR mints a trusted identity — so read what you're signing:
@@ -70,7 +76,7 @@ rejected the request's shape — usually a usage or subject the signer won't sig
 
 ## Your turn
 
-`init` submitted a node's kubelet **serving**-cert CSR on **cplane-01**. Because
+`init` submitted a node's kubelet **serving**-cert CSR. Because
 kubelet-serving certs are never auto-approved, it's Pending and will stay that
 way until you act.
 

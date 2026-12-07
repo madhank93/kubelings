@@ -20,6 +20,24 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # k3s starts on SQLite (through kine); cluster-init migrates the data into
+      # embedded etcd on the next start. One-way, and kept for later lessons.
+      if [ ! -d /var/lib/rancher/k3s/server/db/etcd ]; then
+        mkdir -p /etc/rancher/k3s/config.yaml.d
+        echo 'cluster-init: true' >/etc/rancher/k3s/config.yaml.d/10-embedded-etcd.yaml
+        systemctl restart k3s
+      fi
+      # etcdctl isn't shipped with k3s: install a pinned, checksummed release once.
+      if ! command -v etcdctl >/dev/null; then
+        V=v3.7.4 T=$(mktemp -d)
+        curl -fsSL -o "$T/e.tgz" "https://github.com/etcd-io/etcd/releases/download/$V/etcd-$V-linux-amd64.tar.gz"
+        echo "a0d47d07d081c12611fe69dc81a16ae8dd758401c0fe3a83d508823a1dac558e  $T/e.tgz" | sha256sum -c - >/dev/null
+        tar -xzf "$T/e.tgz" -C "$T" --strip-components=1 "etcd-$V-linux-amd64/etcdctl" "etcd-$V-linux-amd64/etcdutl"
+        install -m 755 "$T/etcdctl" "$T/etcdutl" /usr/local/bin/
+        rm -rf "$T"
+      fi
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"

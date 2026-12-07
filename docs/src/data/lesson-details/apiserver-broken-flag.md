@@ -1,7 +1,7 @@
-> **☁ iximiuz Labs only.** You're going to take the API server down and bring
-> it back — editing a static-pod manifest on the control-plane host and reading
-> container logs through `crictl` while `kubectl` is dead. That needs a real
-> control plane you own, root, and the runtime beneath it.
+> **Root on the node.** You're going to take the API server down and bring it
+> back — editing the k3s server config and reading the service journal while
+> `kubectl` is dead. The lab terminal runs as `learner`; `su -` (password
+> `kubelings`) gives you root on the node.
 
 ## The task the exam always includes
 
@@ -11,71 +11,79 @@ because your primary tool is the thing that's broken — no `kubectl get`, no
 `kubectl describe`, no events. You have to diagnose the control plane from
 *under* the control plane.
 
-The good news: `kube-apiserver` on a kubeadm cluster is a **static pod** (7.4),
-and static pods fail loudly and locally. The kubelet reads
-`/etc/kubernetes/manifests/kube-apiserver.yaml`, runs it, and — when it
-crashes — keeps recreating it in a tight loop. Everything you need is on the
-node: the manifest that defines it, and the runtime logs that say why it died.
+Where "under" is depends on how the cluster was built. On a kubeadm cluster
+`kube-apiserver` is a **static pod** (7.4): the kubelet runs it from
+`/etc/kubernetes/manifests/kube-apiserver.yaml`, and you read its crash with
+`crictl logs`. This lab runs **k3s**, which packs the API server, scheduler,
+controller-manager and kubelet into **one `k3s` process** managed by systemd.
+The API server isn't a container here — `crictl ps` won't list it. The same
+skill applies one level over: find the process's supervisor, read its log,
+fix its configuration.
 
 ## Diagnosing with the API down
 
-The manifest lists the API server's entire command line as YAML. A single bad
-flag — an unknown one, or a valid one with an invalid value — and the process
-exits at startup before it ever binds a port. Because it's a static pod, no
-Deployment or ReplicaSet is involved; the kubelet alone owns its lifecycle.
+k3s takes the API server's flags from its server config:
+`/etc/rancher/k3s/config.yaml` plus every file in
+`/etc/rancher/k3s/config.yaml.d/`, merged in name order. Extra API server
+flags go under `kube-apiserver-arg` — or `kube-apiserver-arg+` in a drop-in,
+which appends to the list instead of replacing it. One bad flag — an unknown
+one, or a valid one with an invalid value — and the API server exits at
+startup, taking the whole k3s process with it. systemd's `Restart=always`
+brings k3s back every few seconds, and it dies the same way: a crash loop.
 
-With no API, you read the container directly:
+With no API, you read the service directly:
 
 ```sh
-# the API server's containers, including exited ones (-a)
-crictl ps -a | grep kube-apiserver
-
-# the logs of the most recent attempt — the startup error is right at the top
-crictl logs <container-id>
+systemctl status k3s                 # "activating (auto-restart)" = crash loop
+journalctl -u k3s -n 200 --no-pager | grep -iE 'error|flag'
 ```
 
 That log line is the whole answer: `unknown flag: --…`, or `invalid value
-"…" for flag --…`, or a cert path it can't read. You don't guess — the runtime
-already caught the process's dying words.
+"…" for flag --…`, or a file it can't read. You don't guess — the journal
+already caught the process's dying words. Then find where the flag lives:
 
-## Fixing it and letting the kubelet rebuild
+```sh
+grep -rn '<the flag>' /etc/rancher/k3s/
+```
 
-You fix a static pod by editing its manifest in place. Save the corrected
-`kube-apiserver.yaml` and the kubelet notices the change, tears down the broken
-container, and starts a fresh one from the new spec — no `kubectl`, no restart
-command, because the kubelet is already watching that directory (7.4).
+## Fixing it and restarting the server
+
+Nothing watches the k3s config the way the kubelet watches a static-pod
+directory, so nothing reloads on save: you fix the file, then restart the
+service yourself.
 
 Two habits that save you here:
 
-- **Back up before you edit.** `cp kube-apiserver.yaml /root/` first, so a
+- **Back up before you edit.** `cp` the file to `/root/` first, so a
   fat-fingered YAML edit doesn't turn one broken flag into a broken file.
-- **Watch it come back with `crictl`, not `kubectl`.** `crictl ps` shows the
-  new container going `Running`; only once `/readyz` passes will `kubectl`
-  answer again. Give the kubelet ~20 seconds after your save.
+- **Watch it come back with `systemctl`, not `kubectl`.** k3s tells systemd
+  it's ready once its API answers, so `systemctl restart k3s` returns when
+  the API is back — or fails fast if it isn't.
 
-Mind the YAML: the flags are a list under `command:`, each its own `- --flag`
-line at a fixed indentation. Remove the whole offending line, and don't disturb
-the indentation of its neighbours — a broken manifest won't even be parsed, and
-the kubelet will just skip it.
+Mind the YAML: the flags are a list, one `- flag=value` per line. If you
+remove the last item of a list, remove its key too — or the whole drop-in, if
+it carries nothing else.
 
 ## Your turn
 
-`init` added a flag `kube-apiserver` doesn't understand to the manifest on
-**cplane-01**. The API server is crash-looping and `kubectl` is timing out.
+`init` added a flag `kube-apiserver` doesn't understand to the k3s server
+config. k3s is crash-looping and `kubectl` fails.
 
 Bring it back:
 
-1. On **cplane-01**, read why it's dying — `crictl ps -a | grep
-   kube-apiserver`, then `crictl logs <id>`.
-2. Edit `/etc/kubernetes/manifests/kube-apiserver.yaml` and remove the bad
-   flag. (A pristine copy is at `/root/kubelings-apiserver-baseline.yaml` if
-   you need it.)
-3. Wait for the kubelet to rebuild the static pod and confirm the API is
-   serving — `crictl ps`, then `kubectl get nodes`.
+1. Get root (`su -`, password `kubelings`) and read why it's dying —
+   `systemctl status k3s`, then `journalctl -u k3s`.
+2. Find the bad flag under `/etc/rancher/k3s/` and remove it.
+3. `systemctl restart k3s` and confirm the API is serving — `kubectl get
+   nodes`.
 
-The check confirms the bad flag is gone from the manifest **and** that
-`/readyz` passes — a manifest edit that doesn't bring the API back doesn't
-count.
+The check confirms the bad flag is gone from the config **and** that
+`/readyz` passes — a config edit that doesn't bring the API back doesn't
+count. (Rebooting the lab also clears the break, so a lab left broken still
+comes back.)
+
+<!-- d2:staticpod -->
+<!-- /d2:staticpod -->
 
 <figure class="lesson-diagram">
 <img src="/diagrams/apiserver-broken-flag-staticpod.svg" alt="apiserver-broken-flag staticpod diagram" loading="lazy">

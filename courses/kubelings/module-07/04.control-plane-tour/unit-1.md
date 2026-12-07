@@ -57,6 +57,10 @@ containers. Peek on a node:
 # on a kind node (container): the runtime's own view, underneath Kubernetes
 docker exec kubelings-worker crictl ps 2>/dev/null | head
 docker exec kubelings-worker crictl pods 2>/dev/null | head
+
+# on this lab's k3s node, as root (su -, password kubelings)
+crictl ps | head
+crictl pods | head
 ```
 
 `crictl` talks straight to containerd — the containers Kubernetes created, seen
@@ -77,6 +81,11 @@ each creating a replacement pod = chaos). So exactly one is active at a time, vi
 kubectl -n kube-system get lease
 kubectl -n kube-system get lease kube-scheduler -o jsonpath='{.spec.holderIdentity}{"\n"}'
 ```
+
+(On k3s, a single server on its default SQLite datastore switches leader
+election off for the scheduler and controller-manager — one replica, nothing
+to fight over. Once the server runs embedded etcd, k3s's HA-capable datastore
+and what this lab uses from 7.3 on, both Leases are there and renewing.)
 
 The holder must **renew** the lease every few seconds. Stop renewing (crash,
 partition, `NotReady`) → the lease expires → a standby acquires it and becomes

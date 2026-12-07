@@ -11,17 +11,17 @@
 #
 # Validated by docs/scripts/gen-catalog.py: every row must name a real lesson
 # that has tasks, and must carry a reason.
-encryption-at-rest	it writes an EncryptionConfiguration, patches the kube-apiserver static pod manifest, and reads raw rows out of etcd
-audit-policy	it installs an audit policy file and adds kube-apiserver flags on the control-plane node
-cert-rotation	it runs kubeadm certs renew as root and restarts the control-plane static pods
-etcd-backup-restore	it snapshots and restores etcd's on-disk data directory and stops the control plane to do it
+encryption-at-rest	it turns on secrets encryption in the k3s server config, restarts the server, and reads raw rows out of its embedded etcd
+audit-policy	it installs an audit policy file and adds kube-apiserver flags to the k3s server config on the node
+cert-rotation	it stops the k3s server, rotates its certificates on disk as root, and restarts the control plane
+etcd-backup-restore	it snapshots k3s's embedded etcd and restores it with a cluster reset while the control plane is stopped
 falco-runtime-detection	it loads an eBPF probe into the node kernel and installs a privileged Falco DaemonSet, host-level and outside the kubectl sandbox
 kubeadm-bootstrap	it runs kubeadm reset and kubeadm join as root on a worker node to tear it out of the cluster and re-bootstrap it
-ha-control-plane	it kills a control-plane static pod on the node to force a scheduler leader-election failover
+ha-control-plane	it restarts the k3s server process on the node to force a scheduler leader-election failover
 kubelet-down	it plants a broken systemd drop-in and restarts the kubelet on a worker, diagnosed with journalctl and systemctl on the host
 containerd-down	it overrides the containerd systemd unit to break the CRI on a worker and recovers it with crictl and systemctl
-apiserver-broken-flag	it injects a bad flag into the kube-apiserver static-pod manifest to crash-loop the control plane, read back through crictl logs
-etcd-defrag	it drives etcdctl against the live backend to compact, defragment, and disarm a NOSPACE alarm on the control-plane node
+apiserver-broken-flag	it injects a bad kube-apiserver flag into the k3s server config to crash-loop the control plane, read back through journalctl
+etcd-defrag	it shrinks k3s's embedded-etcd quota until NOSPACE crash-loops the server, then defragments and right-sizes it as root
 static-pod-create	it writes a pod manifest into /etc/kubernetes/manifests on a node for the kubelet to run directly
 kubelet-csr-approval	it forges and approves a node CertificateSigningRequest against the cluster signer as root on the control plane
 cgroup-driver-mismatch	it edits the kubelet and containerd cgroup-driver config on a node and restarts both host services

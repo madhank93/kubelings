@@ -1,21 +1,21 @@
-> **☁ iximiuz Labs only.** Wiring encryption means editing the kube-apiserver
-> static-pod manifest as root on a control-plane node — outside the kubectl
-> sandbox (M6.8 explains the confinement), so this one can't run on your local
-> `kind` cluster. Here it runs on a real, disposable control-plane VM: read the
-> runbook, then do it for real at the bottom. This is the deep dive behind
-> survey §1 of `control-plane-hardening`, and etcd paths follow M7.6's backup
-> runbook.
+> **Root on the node.** Wiring encryption means changing the API server's
+> configuration as root on a control-plane node — outside the kubectl sandbox
+> (M6.8 explains the confinement). This lab is a single k3s server with
+> embedded etcd; `su -` (password `kubelings`) gives you root. Read the
+> runbook (kubeadm and k3s side by side), then do it for real at the bottom.
+> This is the deep dive behind survey §1 of `control-plane-hardening`, and
+> etcd paths follow M7.6's backup runbook.
 
 ## The threat, restated in one command
 
-On an unencrypted cluster, from a control-plane node:
+On an unencrypted cluster, from a control-plane node (k3s cert paths shown;
+kubeadm's are `/etc/kubernetes/pki/etcd/ca.crt`, `server.crt`, `server.key`):
 
 ```sh
-ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 \
-  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
-  --cert=/etc/kubernetes/pki/etcd/server.crt \
-  --key=/etc/kubernetes/pki/etcd/server.key \
-  get /registry/secrets/kubelings/db-creds | hexdump -C | head
+C=/var/lib/rancher/k3s/server/tls/etcd
+etcdctl --endpoints=https://127.0.0.1:2379 \
+  --cacert=$C/server-ca.crt --cert=$C/server-client.crt --key=$C/server-client.key \
+  get /registry/secrets/kubelings/db-creds | head -c 300 | tr -c '[:print:]\n' '.'
 # …  s3cure-NEW-9917  ← your Secret, plaintext, in every etcd snapshot ever taken
 ```
 
@@ -24,8 +24,9 @@ copy of every Secret unless the apiserver encrypts before writing.
 
 ## 1 · The EncryptionConfiguration file
 
-`/etc/kubernetes/enc/enc.yaml` on each control-plane node (mode 0600,
-root-only):
+On kubeadm you write it yourself: `/etc/kubernetes/enc/enc.yaml` on each
+control-plane node (mode 0600, root-only). k3s writes and manages one for
+you (next section) — same format, same semantics:
 
 ```yaml
 apiVersion: apiserver.config.k8s.io/v1
@@ -56,8 +57,8 @@ KMS/Vault, apiserver holds only a connection to a KMS plugin socket.
 
 ## 2 · Wire the apiserver
 
-Edit `/etc/kubernetes/manifests/kube-apiserver.yaml` (static pod — the
-kubelet restarts it on save, ~30s of API unavailability per node):
+**kubeadm:** edit `/etc/kubernetes/manifests/kube-apiserver.yaml` (static pod
+— the kubelet restarts it on save, ~30s of API unavailability per node):
 
 ```yaml
 spec:
@@ -72,19 +73,38 @@ spec:
       hostPath: {path: /etc/kubernetes/enc, type: DirectoryOrCreate}
 ```
 
-Watch it come back: `crictl ps | grep apiserver`, then `kubectl get
---raw=/readyz`. On HA clusters (M7.11-to-be), roll one control-plane node at
-a time — same file, same key, every node.
+**k3s:** one setting in the server config, then a restart:
+
+```yaml
+# /etc/rancher/k3s/config.yaml.d/40-secrets-encryption.yaml
+secrets-encryption: true
+```
+
+```sh
+systemctl restart k3s
+k3s secrets-encrypt status            # Encryption Status: Enabled, AES-CBC key
+cat /var/lib/rancher/k3s/server/cred/encryption-config.json
+```
+
+That JSON is the EncryptionConfiguration k3s generated and passed to its
+in-process API server with `--encryption-provider-config`: an `aescbc` key
+first, `identity` last — exactly §1's shape. The key lives on the node in
+`server/cred/`, so the node's disk is the new prize, as with any local key.
+
+On HA clusters (7.11), roll one control-plane node at a time — same key on
+every node. (k3s distributes its key through the datastore; kubeadm leaves
+copying the file to you.)
 
 ## 3 · Prove it
 
 ```sh
 kubectl -n kubelings create secret generic enc-canary --from-literal=k=v
-ETCDCTL_API=3 etcdctl … get /registry/secrets/kubelings/enc-canary | hexdump -C | head
-# 00000000  2f 72 65 67 …  k8s:enc:aescbc:v1:key1:…  ← ciphertext + header
+etcdctl … get /registry/secrets/kubelings/enc-canary | head -c 120 | tr -c '[:print:]\n' '.'
+# /registry/secrets/kubelings/enc-canary
+# k8s:enc:aescbc:v1:aescbckey:…  ← provider + key name, then ciphertext
 ```
 
-The `k8s:enc:aescbc:v1:key1` prefix names the provider and key that
+The `k8s:enc:aescbc:v1:<key name>` prefix names the provider and key that
 encrypted this row — that's how reads pick a decryption path, and how you
 audit migration progress.
 
@@ -95,6 +115,7 @@ plaintext until rewritten:
 
 ```sh
 kubectl get secrets -A -o json | kubectl replace -f -
+k3s secrets-encrypt reencrypt          # k3s's wrapper for the same rewrite
 ```
 
 Run it after every key change too. Audit completeness by scanning etcd for
@@ -109,7 +130,8 @@ rows missing the `k8s:enc:` prefix.
    re-encrypts under `key2`.
 4. Remove `key1`. Restart. Done.
 
-Skip a step on an HA cluster and an apiserver that only knows `key1` meets a
+(k3s automates this sequence as `k3s secrets-encrypt rotate-keys`.) Skip a
+step on an HA cluster and an apiserver that only knows `key1` meets a
 Secret written with `key2`: unreadable Secrets and a very bad afternoon.
 **Never** remove a key that any row in etcd might still be encrypted with —
 that's cryptographic data loss, no force-flag can help.
@@ -122,20 +144,22 @@ that's cryptographic data loss, no force-flag can help.
   it off the machine entirely — prefer it anywhere real.
 - Three commands to memorize: the etcdctl spot-check, the `replace -f -`
   migration, the prefix audit.
-- CKS asks exactly this flow: config file → apiserver flag → etcdctl proof
-  → migration. Do it once for real and it's yours.
+- CKS asks exactly this flow on kubeadm: config file → apiserver flag →
+  etcdctl proof → migration. k3s hides the first two behind one setting; the
+  proof and the migration are the same, and they're the parts people skip.
 
 ## Your turn
 
 `init` created **`kubelings/db-creds`** with the password `s3cure-NEW-9917`,
 and showed you that string sitting in etcd in the clear.
 
-Encrypt it at rest, on this control plane:
+Encrypt it at rest, on this control plane, as root:
 
-1. Write `/etc/kubernetes/enc/enc.yaml` with an `aescbc` provider first and
-   `identity: {}` last (§1).
-2. Wire `--encryption-provider-config` into the kube-apiserver static pod,
-   with the hostPath volume and mount (§2). Wait for the apiserver to come back.
+1. Turn on k3s's secrets encryption in the server config (§2) and restart
+   k3s.
+2. Look at what k3s generated: `k3s secrets-encrypt status` and
+   `/var/lib/rancher/k3s/server/cred/encryption-config.json` — find the
+   provider order from §1.
 3. Re-encrypt what already exists (§4) — enabling encryption does **not**
    rewrite old rows.
 

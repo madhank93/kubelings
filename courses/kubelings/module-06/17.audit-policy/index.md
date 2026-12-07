@@ -27,22 +27,23 @@ tasks:
       kubectl -n "$NS" delete secret db-creds --ignore-not-found >/dev/null 2>&1 || true
       kubectl -n "$NS" create secret generic db-creds \
         --from-literal=password=s3cure-AUDIT-4242 >/dev/null
-      mkdir -p /etc/kubernetes/audit /var/log/kubernetes/audit
+      # The check counts only events after this moment, so a log left over from an
+      # earlier run can't pass it.
+      date -u +%Y-%m-%dT%H:%M:%S >/root/kubelings-audit-since
+      mkdir -p /var/lib/rancher/k3s/server/logs
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
       echo "Created Secret kubelings/db-creds."
       echo
       echo "Now answer this: who has read it?"
       echo
-      if [ -s /var/log/kubernetes/audit/audit.log ]; then
-        echo "  (an audit log already exists at /var/log/kubernetes/audit/audit.log)"
-      else
-        echo "  You can't. The apiserver records nothing about requests by default —"
-        echo "  no record of who read which Secret, who exec'd where, who deleted what."
-        echo "  Audit logging is opt-in, and the opt-in is a policy file plus a flag."
-      fi
+      echo "  You can't. The apiserver records nothing about requests by default —"
+      echo "  no record of who read which Secret, who exec'd where, who deleted what."
+      echo "  Audit logging is opt-in, and the opt-in is a policy file plus two flags."
       echo
-      echo "Empty directories are waiting for you:"
-      echo "  /etc/kubernetes/audit/     ← your policy.yaml"
-      echo "  /var/log/kubernetes/audit/ ← where the apiserver should write"
+      echo "Root on this node: su -   (password: kubelings)"
+      echo "  /etc/rancher/k3s/audit-policy.yaml          <- your policy"
+      echo "  /var/lib/rancher/k3s/server/logs/audit.log  <- where the apiserver should write"
   verify_done:
     needs:
       - init_scenario
@@ -52,33 +53,36 @@ tasks:
       NS=kubelings
       PLAIN=s3cure-AUDIT-4242
 
-      LOG=/var/log/kubernetes/audit/audit.log
+      LOG=/var/lib/rancher/k3s/server/logs/audit.log
       if [ ! -s "$LOG" ]; then
         # Be forgiving about the exact path the learner chose.
-        LOG="$(find /var/log -name 'audit*.log' -size +0 2>/dev/null | head -1)"
+        LOG="$(find /var/lib/rancher/k3s/server/logs /var/log -name 'audit*.log' -size +0 2>/dev/null | head -1)"
       fi
       if [ -z "${LOG:-}" ] || [ ! -s "$LOG" ]; then
         echo "not yet: no non-empty audit log found."
-        echo "         Expected /var/log/kubernetes/audit/audit.log — check that"
-        echo "         --audit-policy-file and --audit-log-path are both on"
-        echo "         kube-apiserver, that the log dir is mounted hostPath"
-        echo "         read-write, and that the static pod actually restarted:"
-        echo "           crictl ps | grep apiserver"
+        echo "         Expected /var/lib/rancher/k3s/server/logs/audit.log — check that"
+        echo "         audit-policy-file and audit-log-path are both under"
+        echo "         kube-apiserver-arg in the k3s config, and that k3s restarted:"
+        echo "           systemctl restart k3s; journalctl -u k3s -n 50 --no-pager"
         exit 1
       fi
+      since="$(cat /root/kubelings-audit-since 2>/dev/null || true)"
 
       # The event that answers "who read that Secret?"
       hits="$(mktemp)"
       grep -a '"resource":"secrets"' "$LOG" 2>/dev/null \
         | grep -a '"name":"db-creds"' \
-        | grep -a '"verb":"get"' >"$hits" 2>/dev/null || true
+        | grep -a '"verb":"get"' \
+        | awk -v t="$since" 'match($0, /"requestReceivedTimestamp":"[^"]*"/) {
+            if (substr($0, RSTART + 28, RLENGTH - 29) > t) print }' >"$hits" 2>/dev/null || true
       if [ ! -s "$hits" ]; then
         echo "not yet: found an audit log ($LOG), but no recorded 'get' of"
         echo "         kubelings/db-creds in it."
         echo "         Two things to check:"
         echo "           1. does your policy record Secret reads at Metadata or above?"
         echo "              (a 'level: None' rule earlier in the list wins — order is the policy)"
-        echo "           2. have you actually read it since wiring the apiserver?"
+        echo "           2. have you actually read it since this lesson's init and"
+        echo "              since wiring the apiserver?"
         echo "                kubectl -n $NS get secret db-creds -o yaml"
         exit 1
       fi

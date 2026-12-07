@@ -2,10 +2,10 @@
 kind: lesson
 title: 'Encryption at rest: the full runbook'
 description: |
-  Encrypt Secrets at rest on a real control plane: write an
-  EncryptionConfiguration, wire the kube-apiserver static pod, and prove
-  ciphertext with etcdctl — then run the re-encrypt migration everyone
-  forgets. Covers provider order semantics, aescbc vs KMS v2, and key
+  Encrypt Secrets at rest on a real control plane: turn on k3s's secrets
+  encryption (an EncryptionConfiguration it manages for you), restart the
+  server, and prove ciphertext with etcdctl — then run the re-encrypt
+  migration everyone forgets. Covers provider order semantics, aescbc vs KMS v2, and key
   rotation without locking yourself out.
 name: encryption-at-rest
 slug: encryption-at-rest
@@ -21,6 +21,25 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # k3s starts on SQLite (through kine); cluster-init migrates the data into
+      # embedded etcd on the next start. One-way, and kept for later lessons.
+      if [ ! -d /var/lib/rancher/k3s/server/db/etcd ]; then
+        mkdir -p /etc/rancher/k3s/config.yaml.d
+        echo 'cluster-init: true' >/etc/rancher/k3s/config.yaml.d/10-embedded-etcd.yaml
+        systemctl restart k3s
+      fi
+      # etcdctl isn't shipped with k3s: install a pinned, checksummed release once.
+      if ! command -v etcdctl >/dev/null; then
+        V=v3.7.4 T=$(mktemp -d)
+        curl -fsSL -o "$T/e.tgz" "https://github.com/etcd-io/etcd/releases/download/$V/etcd-$V-linux-amd64.tar.gz"
+        echo "a0d47d07d081c12611fe69dc81a16ae8dd758401c0fe3a83d508823a1dac558e  $T/e.tgz" | sha256sum -c - >/dev/null
+        tar -xzf "$T/e.tgz" -C "$T" --strip-components=1 "etcd-$V-linux-amd64/etcdctl" "etcd-$V-linux-amd64/etcdutl"
+        install -m 755 "$T/etcdctl" "$T/etcdutl" /usr/local/bin/
+        rm -rf "$T"
+      fi
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
+
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
@@ -32,20 +51,21 @@ tasks:
       echo "Created Secret kubelings/db-creds."
       echo
       echo "Now look at what is actually on disk:"
-      POD="$(kubectl -n kube-system get pod -l component=etcd \
-        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-      if [ -n "$POD" ]; then
-        kubectl -n kube-system exec "$POD" -- etcdctl \
-          --endpoints=https://127.0.0.1:2379 \
-          --cacert=/etc/kubernetes/pki/etcd/ca.crt \
-          --cert=/etc/kubernetes/pki/etcd/server.crt \
-          --key=/etc/kubernetes/pki/etcd/server.key \
-          get /registry/secrets/"$NS"/db-creds 2>/dev/null \
-          | head -c 400 | tr -c '[:print:]\n' '.' || true
-        echo
+      C=/var/lib/rancher/k3s/server/tls/etcd
+      etcdctl --endpoints=https://127.0.0.1:2379 --cacert=$C/server-ca.crt \
+        --cert=$C/server-client.crt --key=$C/server-client.key \
+        get /registry/secrets/"$NS"/db-creds 2>/dev/null \
+        | head -c 400 | tr -c '[:print:]\n' '.' || true
+      echo
+      if k3s secrets-encrypt status 2>/dev/null | grep -q 'Encryption Status: Enabled'; then
+        echo "↑ this lab already encrypts Secrets (an earlier run turned it on), so"
+        echo "  db-creds went to disk as ciphertext from the start."
+      else
         echo "↑ 's3cure-NEW-9917' is sitting there in plaintext, in every etcd"
         echo "  snapshot ever taken. RBAC guards the API; it does not guard the disk."
       fi
+      echo
+      echo "Root on this node: su -   (password: kubelings)"
   verify_done:
     needs:
       - init_scenario
@@ -66,18 +86,10 @@ tasks:
         exit 1
       fi
 
-      POD="$(kubectl -n kube-system get pod -l component=etcd \
-        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-      if [ -z "$POD" ]; then
-        echo "not yet: no etcd pod in kube-system — is the control plane healthy?"
-        exit 1
-      fi
       raw="$(mktemp)"
-      kubectl -n kube-system exec "$POD" -- etcdctl \
-        --endpoints=https://127.0.0.1:2379 \
-        --cacert=/etc/kubernetes/pki/etcd/ca.crt \
-        --cert=/etc/kubernetes/pki/etcd/server.crt \
-        --key=/etc/kubernetes/pki/etcd/server.key \
+      C=/var/lib/rancher/k3s/server/tls/etcd
+      etcdctl --endpoints=https://127.0.0.1:2379 --cacert=$C/server-ca.crt \
+        --cert=$C/server-client.crt --key=$C/server-client.key \
         get /registry/secrets/"$NS"/db-creds >"$raw" 2>/dev/null || true
       if [ ! -s "$raw" ]; then
         echo "not yet: could not read the etcd row for kubelings/db-creds."
@@ -88,13 +100,14 @@ tasks:
         echo "not yet: the raw etcd row still contains the plaintext password."
         echo "         Enabling encryption only affects NEW writes. Rewrite what is"
         echo "         already there:  kubectl -n $NS get secrets -o json | kubectl replace -f -"
+        echo "         (or k3s's own:  k3s secrets-encrypt reencrypt)"
         exit 1
       fi
       if ! grep -qa 'k8s:enc:' "$raw"; then
         echo "not yet: the etcd row carries no 'k8s:enc:' prefix, so the apiserver is"
-        echo "         not encrypting Secrets. Check that --encryption-provider-config"
-        echo "         is on kube-apiserver and that the static pod actually restarted:"
-        echo "           crictl ps | grep apiserver"
+        echo "         not encrypting Secrets. Check that secrets-encryption is on in"
+        echo "         the k3s config and that k3s actually restarted:"
+        echo "           k3s secrets-encrypt status"
         exit 1
       fi
       echo "PASS — db-creds still decrypts through the API, and on disk it is ciphertext."
