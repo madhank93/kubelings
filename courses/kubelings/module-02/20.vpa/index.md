@@ -17,7 +17,7 @@ tasks:
     init: true
     machine: cplane-01
     user: root
-    timeout_seconds: 300
+    timeout_seconds: 600
     run: |
       set -euo pipefail
       NS=kubelings
@@ -44,15 +44,25 @@ tasks:
            "value": "--kubelet-insecure-tls"}
         ]'
       fi
-      kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
+      # Wait for Available, not rollout status: right after a lab boots, k3s's
+      # metrics-server can carry a stale ProgressDeadlineExceeded, which makes
+      # rollout status fail at once even though its pod is coming up.
+      kubectl -n kube-system wait deploy/metrics-server --for=condition=Available --timeout=180s
       # VPA, pinned release manifests — recommender only (no updater, no
       # admission webhook: recommendations without any pod mutation).
-      VPA_TAG=vertical-pod-autoscaler-1.7.0
-      BASE="https://raw.githubusercontent.com/kubernetes/autoscaler/${VPA_TAG}/vertical-pod-autoscaler/deploy"
-      kubectl apply --server-side --force-conflicts -f "$BASE/vpa-v1-crd-gen.yaml"
-      kubectl apply --server-side --force-conflicts -f "$BASE/vpa-rbac.yaml"
-      kubectl apply --server-side --force-conflicts -f "$BASE/recommender-deployment.yaml"
-      kubectl -n kube-system rollout status deploy/vpa-recommender --timeout=180s
+      # Installed once per lab: a re-run reuses it rather than re-downloading,
+      # and the fetch retries transient download errors.
+      if ! kubectl get crd verticalpodautoscalers.autoscaling.k8s.io >/dev/null 2>&1 \
+         || ! kubectl -n kube-system get deploy vpa-recommender >/dev/null 2>&1; then
+        VPA_TAG=vertical-pod-autoscaler-1.7.0
+        BASE="https://raw.githubusercontent.com/kubernetes/autoscaler/${VPA_TAG}/vertical-pod-autoscaler/deploy"
+        for f in vpa-v1-crd-gen.yaml vpa-rbac.yaml recommender-deployment.yaml; do
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$f" \
+            | kubectl apply --server-side --force-conflicts -f -
+        done
+      fi
+      # Its image is not preloaded, and a first pull can take minutes.
+      kubectl -n kube-system wait deploy/vpa-recommender --for=condition=Available --timeout=420s
       # A workload with real, measurable usage: a modest CPU burner.
       kubectl apply -n "$NS" -f - <<'YAML'
       apiVersion: apps/v1
