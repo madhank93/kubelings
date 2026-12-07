@@ -20,6 +20,13 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # Clear a previous run's node state before the namespace delete: the
+      # NoExecute taint keeps metrics-server down, which blocks namespace deletion.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null 2>&1 || true
+        kubectl label "${n#node/}" kubelings/rack- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance:NoExecute- >/dev/null 2>&1 || true
+      done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
@@ -28,12 +35,6 @@ tasks:
       # Pick a worker to be "the node that had a bad night".
       WNODE=$(kubectl get nodes --no-headers -o custom-columns=NAME:.metadata.name \
         | grep -v control-plane | head -1)
-      # Clean any previous run, then label it so the workload is pinned there.
-      for n in $(kubectl get nodes -o name); do
-        kubectl uncordon "${n#node/}" >/dev/null 2>&1 || true
-        kubectl label "${n#node/}" kubelings/rack- >/dev/null 2>&1 || true
-        kubectl taint node "${n#node/}" kubelings/maintenance:NoExecute- >/dev/null 2>&1 || true
-      done
       kubectl label node "$WNODE" kubelings/rack=a
       kubectl apply -n "$NS" -f - <<'YAML'
       apiVersion: apps/v1
