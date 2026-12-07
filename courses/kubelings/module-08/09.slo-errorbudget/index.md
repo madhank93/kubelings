@@ -25,8 +25,11 @@ tasks:
       kubectl create namespace "$NS"
       kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # prometheus-operator, pinned bundle (CRDs + operator, kube-system-free).
-      kubectl apply --server-side --force-conflicts -f \
-        https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.92.1/bundle.yaml
+      # Installed once per cluster: re-applying its CRDs on k3s takes minutes.
+      if ! kubectl -n default get deploy prometheus-operator >/dev/null 2>&1; then
+        kubectl apply --server-side --force-conflicts -f \
+          https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.92.1/bundle.yaml
+      fi
       kubectl -n default rollout status deploy/prometheus-operator --timeout=180s
       # Synthetic service: real HTTP metrics (http_requests_total by code)...
       kubectl apply -n "$NS" -f - <<'YAML'
@@ -45,7 +48,7 @@ tasks:
           spec:
             containers:
               - name: app
-                image: quay.io/brancz/prometheus-example-app:v0.5.0
+                image: quay.io/brancz/prometheus-example-app:v0.6.0
                 ports: [{name: http, containerPort: 8080}]
                 resources:
                   requests: {cpu: 10m, memory: 32Mi}

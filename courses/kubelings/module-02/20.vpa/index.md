@@ -26,13 +26,16 @@ tasks:
       kubectl create namespace "$NS"
       kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # Metrics pipeline first: the recommender is blind without it.
-      kubectl apply --server-side --force-conflicts -f \
-        https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
-      # Lab-only: kubelets here use self-signed serving certs.
-      kubectl -n kube-system patch deploy metrics-server --type=json -p '[
-        {"op": "add", "path": "/spec/template/spec/containers/0/args/-",
-         "value": "--kubelet-insecure-tls"}
-      ]' || true
+      # Clusters that ship metrics-server (k3s does) keep their own.
+      if ! kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1; then
+        kubectl apply --server-side --force-conflicts -f \
+          https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
+        # Lab-only: kubelets here use self-signed serving certs.
+        kubectl -n kube-system patch deploy metrics-server --type=json -p '[
+          {"op": "add", "path": "/spec/template/spec/containers/0/args/-",
+           "value": "--kubelet-insecure-tls"}
+        ]'
+      fi
       kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
       # VPA, pinned release manifests — recommender only (no updater, no
       # admission webhook: recommendations without any pod mutation).

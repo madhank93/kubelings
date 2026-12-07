@@ -49,7 +49,10 @@ tasks:
           spec:
             containers:
               - name: php-apache
-                image: registry.k8s.io/hpa-example
+                # The lab image preloads this tag; IfNotPresent keeps kubelet
+                # from pulling :latest again.
+                image: registry.k8s.io/hpa-example:latest
+                imagePullPolicy: IfNotPresent
                 ports: [{containerPort: 80}]
                 resources:
                   requests: {cpu: 200m}
