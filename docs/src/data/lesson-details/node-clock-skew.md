@@ -1,10 +1,12 @@
-> **☁ iximiuz Labs only.** You'll move a real node's system clock and repair its
-> time synchronisation — `timedatectl`, `chronyd`, root. There's no clock to
-> skew inside the kubectl sandbox; this needs a machine.
+> **Root on the node.** You'll find a node's system clock far off and put it
+> right — `date`, the service journal, root. There's no clock to skew inside
+> the kubectl sandbox; this needs a machine. The lab terminal runs as
+> `learner`; `su -` (password `kubelings`) gives you root.
 
 ## The failure that looks like broken certs but isn't
 
-A node goes `NotReady`, and `journalctl -u kubelet` is full of:
+A node goes `NotReady`, and the kubelet's journal (`journalctl -u kubelet`,
+or `journalctl -u k3s` on k3s) is full of:
 
 ```
 x509: certificate has expired or is not yet valid
@@ -57,21 +59,39 @@ chronyc makestep                      # chrony: step the clock to correct NOW,
 correction. Once the clock is right, the kubelet's next TLS handshake succeeds
 and the node returns to `Ready` on its own.
 
+## This lab has no time daemon
+
+This lab VM gets its clock from the hypervisor at boot and runs no chrony or
+timesyncd (and no D-Bus, so `timedatectl` can't talk to anything). That's the
+"someone hand-set the clock" case with nothing to put it back, so you step it
+yourself, once, from an authoritative source. A handy one that doesn't need
+TLS — which is exactly what a skewed clock breaks — is the `Date:` header of
+any plain-HTTP web server:
+
+```sh
+curl -sI http://deb.debian.org | grep -i '^date'      # the real time, per that server
+date -s "$(curl -sI http://deb.debian.org | sed -n 's/^[Dd]ate: //p')"
+```
+
+That's good to a second or so, plenty for TLS. On a real node it's only the
+emergency step; the fix that lasts is a running sync daemon.
+
 ## Your turn
 
-`init` pushed **node-01**'s clock ~400 days into the future and turned time sync
-off. Its kubelet now sees the cluster's certs as expired and can't authenticate.
+`init` pushed this node's clock ~400 days into the past — before every
+certificate the cluster issued. The kubelet now sees the cluster's certs as
+not yet valid and can't authenticate, and neither can your `kubectl`.
 
 Repair it:
 
-1. On **node-01**, confirm the skew — `date`, `timedatectl` — and the resulting
-   `x509` errors in `journalctl -u kubelet`.
-2. Turn synchronisation back on and get the clock corrected (a large step may
-   need `chronyc makestep`).
-3. Confirm node-01 is `Ready`.
+1. Get root (`su -`) and confirm the skew — `date` — and the resulting
+   `x509` errors in `journalctl -u k3s`.
+2. Step the clock to real time from an authoritative source.
+3. Confirm the node is `Ready`.
 
-The check requires time sync to be **on** and node-01 back to `Ready` — and
-because the check reaches the API over TLS, a still-skewed clock can't pass it.
+The check requires the clock within two minutes of real time and the node
+back to `Ready` — and because the check reaches the API over TLS, a
+still-skewed clock can't pass it.
 
 <figure class="lesson-diagram">
 <img src="/diagrams/node-clock-skew-skew.svg" alt="node-clock-skew skew diagram" loading="lazy">
