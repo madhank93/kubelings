@@ -1,7 +1,7 @@
-> **☁ iximiuz Labs only.** This fault lives in a systemd drop-in on the node —
-> below the API, outside this course's kubectl-only sandbox. You get a real,
-> disposable worker with root and systemd, and you'll diagnose the kubelet the
-> way you would on a pager: `systemctl`, `journalctl`, fix, restart.
+> **Root on the node.** This fault lives in the node's config files — below
+> the API, outside what `kubectl` can see. You'll diagnose the kubelet the way
+> you would on a pager: `systemctl`, `journalctl`, fix, restart. The lab
+> terminal runs as `learner`; `su -` (password `kubelings`) gives you root.
 
 ## The one process the control plane can't restart for you
 
@@ -50,22 +50,37 @@ place to add a kubelet flag, and so it's exactly where a well-meaning "just add
 one flag" change becomes a node outage: one bad flag there and the kubelet
 won't parse its own command line.
 
+## The same failure on k3s
+
+This lab runs **k3s**, which doesn't ship a separate `kubelet` unit. The
+kubelet runs *inside* the `k3s` process, so its log is `journalctl -u k3s`
+and its extra flags come from the k3s config — `kubelet-arg` in
+`/etc/rancher/k3s/config.yaml`, or `kubelet-arg+` (append, don't replace) in
+a drop-in under `/etc/rancher/k3s/config.yaml.d/`. Same sanctioned place for
+"just one flag", same way to take a node out.
+
+One difference matters for what you'll see. When the kubelet exits, k3s exits
+with it. On a k3s worker that only takes the node NotReady; on this lab's
+single node it's also the server, so the API goes down too and `kubectl`
+answers `connection refused`. The containers keep running either way — only
+their supervisor is gone.
+
 ## Your turn
 
-`init` planted the classic version of this outage on **node-01**: a drop-in
-that injects a kubelet flag the binary doesn't understand, and the kubelet is
-stopped. On `cplane-01` you'll see node-01 sliding to `NotReady`.
+`init` planted the classic version of this outage: a config drop-in that hands
+the kubelet a flag the binary doesn't understand. k3s now dies at startup and
+systemd keeps restarting it.
 
 Bring it back:
 
-1. On **node-01**, find out why the kubelet won't start — `systemctl status
-   kubelet`, then `journalctl -u kubelet`. Read the error, don't guess.
-2. Remove the bad configuration, reload systemd, and start the kubelet.
-3. Confirm node-01 reports `Ready` again.
+1. Get root (`su -`) and find out why the kubelet won't start — `systemctl
+   status k3s`, then `journalctl -u k3s`. Read the error, don't guess.
+2. Find the bad flag under `/etc/rancher/k3s/`, remove it, and restart k3s.
+3. Confirm the node reports `Ready` again.
 
-The check verifies the *cause* is gone, not just the symptom: the bad drop-in
-must be removed (not merely overridden), the kubelet running, and node-01
-Ready.
+The check verifies the *cause* is gone, not just the symptom: the bad flag
+must be removed from the config, k3s running, and the node Ready. (Rebooting
+the lab also clears the break, so a lab left broken still comes back.)
 
 <figure class="lesson-diagram">
 <img src="/diagrams/kubelet-down-agent.svg" alt="kubelet-down agent diagram" loading="lazy">

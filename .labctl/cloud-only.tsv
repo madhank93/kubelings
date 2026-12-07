@@ -16,14 +16,14 @@ audit-policy	it installs an audit policy file and adds kube-apiserver flags to t
 cert-rotation	it stops the k3s server, rotates its certificates on disk as root, and restarts the control plane
 etcd-backup-restore	it snapshots k3s's embedded etcd and restores it with a cluster reset while the control plane is stopped
 falco-runtime-detection	it loads an eBPF probe into the node kernel and installs a privileged Falco DaemonSet, host-level and outside the kubectl sandbox
-kubeadm-bootstrap	it runs kubeadm reset and kubeadm join as root on a worker node to tear it out of the cluster and re-bootstrap it
+kubeadm-bootstrap	it revokes the cluster's bootstrap tokens and has you mint a join token with k3s as root on the server node
 ha-control-plane	it restarts the k3s server process on the node to force a scheduler leader-election failover
-kubelet-down	it plants a broken systemd drop-in and restarts the kubelet on a worker, diagnosed with journalctl and systemctl on the host
-containerd-down	it overrides the containerd systemd unit to break the CRI on a worker and recovers it with crictl and systemctl
+kubelet-down	it plants a bad kubelet flag in the k3s config so the node's kubelet crash-loops, diagnosed with journalctl and systemctl on the host
+containerd-down	it plants a broken k3s containerd config template so the CRI dies, recovered with crictl and systemctl on the host
 apiserver-broken-flag	it injects a bad kube-apiserver flag into the k3s server config to crash-loop the control plane, read back through journalctl
 etcd-defrag	it shrinks k3s's embedded-etcd quota until NOSPACE crash-loops the server, then defragments and right-sizes it as root
-static-pod-create	it writes a pod manifest into /etc/kubernetes/manifests on a node for the kubelet to run directly
+static-pod-create	it writes a pod manifest into the k3s kubelet's manifest directory on the node for the kubelet to run directly
 kubelet-csr-approval	it forges and approves a node CertificateSigningRequest against the cluster signer as root on the control plane
-cgroup-driver-mismatch	it edits the kubelet and containerd cgroup-driver config on a node and restarts both host services
-node-clock-skew	it moves the node system clock and repairs time synchronisation with timedatectl and chronyd on the host
-node-sysctl-networking	it loads a kernel module and writes sysctls on a node to restore pod-networking prerequisites the kubectl sandbox can't touch
+cgroup-driver-mismatch	it changes the kubelet and containerd cgroup-driver config in k3s on the node and restarts the host service
+node-clock-skew	it steps the node's system clock back past every cluster certificate and has you correct it as root on the host
+node-sysctl-networking	it writes sysctls on the node to restore pod-networking prerequisites the kubectl sandbox can't touch

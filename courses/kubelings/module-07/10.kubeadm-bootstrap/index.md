@@ -4,10 +4,10 @@ title: 'kubeadm: a cluster from three commands'
 description: |
   The full kubeadm init → join runbook: what each phase does, the
   pod-network-cidr decision you can't take back, join tokens and their
-  expiry, and the CNI step everyone forgets. Then run the join half for
-  real — init tears node-02 out of the cluster, and you mint a fresh join
-  command and bring it back Ready, the exact TLS-bootstrap flow a new node
-  takes.
+  expiry, and the CNI step everyone forgets. Then do the join half for
+  real on this lab's k3s cluster — every old join token has been revoked,
+  and you mint a fresh, expiring one and write the exact join command a new
+  worker would run.
 name: kubeadm-bootstrap
 slug: kubeadm-bootstrap
 createdAt: "2026-07-13"
@@ -16,92 +16,85 @@ playground:
 tasks:
   init_scenario:
     init: true
-    machine: node-02
+    machine: cplane-01
     user: root
-    timeout_seconds: 240
+    timeout_seconds: 120
     run: |
       set -euo pipefail
-      BASE=/root/kubelings-kubeadm-baseline
+      OUT=/root/join-command.txt
 
-      # Record the moment we tore the node out. The check proves the node was
-      # RE-joined (kubelet.conf newer than this) — not that it was never gone.
-      printf 'RESET_EPOCH=%s\n' "$(date +%s)" >"$BASE"
-      chmod 600 "$BASE"
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
 
-      echo "Tearing worker node-02 out of the cluster (kubeadm reset)..."
-      # -f: no interactive confirm. On a worker this removes /etc/kubernetes,
-      # the PKI, and kubelet.conf, and stops the kubelet's cluster membership.
-      kubeadm reset -f >/dev/null 2>&1 || true
-      systemctl stop kubelet >/dev/null 2>&1 || true
+      # Revoke every bootstrap token, so any token that authenticates at check
+      # time was minted after this setup.
+      kubectl -n kube-system delete secret \
+        --field-selector type=bootstrap.kubernetes.io/token --ignore-not-found >/dev/null
+      rm -f "$OUT"
 
-      # reset tells you what it leaves behind — the CNI config and iptables.
-      rm -rf /etc/cni/net.d/* 2>/dev/null || true
-
-      # A leftover kubeconfig would let the check pass for the wrong reason.
-      rm -f /etc/kubernetes/kubelet.conf 2>/dev/null || true
-
+      echo "Every join token on this cluster has been revoked. A new worker is"
+      echo "waiting to join. As root (su -, password: kubelings):"
       echo
-      echo "node-02 is now un-joined: no kubelet.conf, no PKI, kubelet stopped."
-      echo "From cplane-01 it will show NotReady, then vanish."
+      echo "  1. Mint a fresh bootstrap token that expires (k3s token create --ttl ...)."
+      echo "  2. Write the full join command the worker would run into $OUT:"
+      echo "       k3s agent --server https://<this-node>:6443 --token <token>"
       echo
-      echo "Bring it back. On cplane-01, mint a join command:"
-      echo "    kubeadm token create --print-join-command"
-      echo "Then run that command HERE on node-02, as root."
-      echo
-      echo "(baseline in $BASE — don't edit it, the check reads it)"
+      echo "The token must carry the CA hash (the K10<hash>::<id>.<secret> form)."
   verify_done:
     needs:
       - init_scenario
-    machine: node-02
+    machine: cplane-01
     user: root
+    timeout_seconds: 60
     run: |
-      BASE=/root/kubelings-kubeadm-baseline
-      CONF=/etc/kubernetes/kubelet.conf
-
-      if [ ! -s "$BASE" ]; then
-        echo "not yet: baseline file $BASE is missing — re-run init for this lesson."
-        exit 1
-      fi
-      # shellcheck disable=SC1090
-      . "$BASE"
-
-      if [ ! -s "$CONF" ]; then
-        echo "not yet: node-02 has no $CONF — it hasn't re-joined."
-        echo "         On cplane-01, in order:"
-        echo "           kubectl delete node node-02       # drop the stale Node object"
-        echo "           kubeadm token create --print-join-command"
-        echo "         Then run that 'kubeadm join …' line here on node-02 as root."
-        echo "         (skip the delete and join fails: 'a Node named node-02 already exists')"
+      OUT=/root/join-command.txt
+      if [ ! -s "$OUT" ]; then
+        echo "not yet: no join command in $OUT."
+        echo "         k3s token create --ttl 2h  → then write 'k3s agent --server … --token …' there."
         exit 1
       fi
 
-      conf_epoch="$(stat -c %Y "$CONF" 2>/dev/null || echo 0)"
-      if [ "${conf_epoch:-0}" -le "${RESET_EPOCH:-0}" ]; then
-        echo "not yet: the kubelet.conf on node-02 is older than the reset —"
-        echo "         this looks like a leftover, not a fresh join. Re-join:"
-        echo "         on cplane-01 'kubectl delete node node-02' then"
-        echo "         'kubeadm token create --print-join-command', run join here."
+      if ! grep -Eq 'https://[^ ]+:6443' "$OUT"; then
+        echo "not yet: the join command has no server URL (https://<node>:6443)."
         exit 1
       fi
 
-      if ! systemctl is-active --quiet kubelet; then
-        echo "not yet: kubelet.conf exists but the kubelet isn't running."
-        echo "         systemctl status kubelet ; journalctl -u kubelet -n30"
+      tok="$(grep -Eo 'K10[0-9a-f]{64}::[a-z0-9]{6}\.[a-z0-9]{16}' "$OUT" | head -1)"
+      if [ -z "$tok" ]; then
+        echo "not yet: no bootstrap token in the K10<ca-hash>::<id>.<secret> form in $OUT."
+        echo "         'k3s token create' prints exactly that; the bare <id>.<secret>"
+        echo "         lacks the CA hash a joining node uses to trust this cluster."
         exit 1
       fi
 
-      # The Node authorizer lets a kubelet read its OWN node object — use the
-      # node's own credential to prove the cluster considers it Ready.
-      ready="$(kubectl --kubeconfig="$CONF" get node node-02 \
-        -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null || true)"
-      if [ "$ready" != "True" ]; then
-        echo "not yet: node-02 re-joined but isn't Ready yet (Ready=$ready)."
-        echo "         Give the CNI DaemonSet a moment to land, then re-check:"
-        echo "         crictl ps | grep -E 'kube-proxy|flannel|cni'"
+      hash="${tok#K10}"; hash="${hash%%::*}"
+      ca="$(curl -sk https://127.0.0.1:6443/cacerts | sha256sum | cut -d' ' -f1)"
+      if [ "$hash" != "$ca" ]; then
+        echo "not yet: the CA hash in that token doesn't match this cluster's CA."
+        echo "         A worker would refuse to join — mint the token here."
         exit 1
       fi
 
-      echo "PASS — node-02 re-joined via a fresh TLS bootstrap and is Ready."
+      cred="${tok#*::}"; id="${cred%%.*}"
+      who="$(kubectl --kubeconfig=/dev/null --server=https://127.0.0.1:6443 \
+        --certificate-authority=/var/lib/rancher/k3s/server/tls/server-ca.crt \
+        --token="$cred" auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null)"
+      if [ "$who" != "system:bootstrap:$id" ]; then
+        echo "not yet: token $id doesn't authenticate — it was revoked, expired, or"
+        echo "         never created. Mint a fresh one: k3s token create --ttl 2h"
+        exit 1
+      fi
+
+      exp="$(kubectl -n kube-system get secret "bootstrap-token-$id" \
+        -o jsonpath='{.data.expiration}' 2>/dev/null)"
+      if [ -z "$exp" ]; then
+        echo "not yet: token $id never expires. Join tokens should: recreate it"
+        echo "         with a --ttl (the default is 24h; '--ttl 0' means forever)."
+        exit 1
+      fi
+
+      echo "PASS — a fresh, expiring bootstrap token that authenticates, pinned to"
+      echo "this cluster's CA, in a join command a new worker can run."
       echo
-      kubectl --kubeconfig="$CONF" get node node-02 -o wide 2>/dev/null || true
+      k3s token list 2>/dev/null || true
 ---

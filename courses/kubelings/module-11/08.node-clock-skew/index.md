@@ -2,11 +2,11 @@
 kind: lesson
 title: 'clock skew: when a node time-travels out of the cluster'
 description: |
-  A worker's clock has drifted far from real time, and suddenly its kubelet
+  A node's clock has drifted far from real time, and suddenly its kubelet
   can't talk to the API server — TLS handshakes fail with "certificate has
   expired or is not yet valid" even though every cert is fine. Time is a
   security input, and a skewed node is an untrusted node. You'll spot the skew,
-  restore time synchronisation, and watch the node rejoin.
+  put the clock right from an authoritative source, and watch the node rejoin.
 name: node-clock-skew
 slug: node-clock-skew
 createdAt: "2026-07-23"
@@ -15,84 +15,75 @@ playground:
 tasks:
   init_scenario:
     init: true
-    machine: node-01
-    user: root
-    timeout_seconds: 180
-    run: |
-      set -euo pipefail
-
-      # Turn off time sync so nothing silently corrects the skew we introduce.
-      timedatectl set-ntp false >/dev/null 2>&1 || true
-      systemctl stop chronyd chrony systemd-timesyncd ntpd >/dev/null 2>&1 || true
-
-      # Jump the clock forward past the validity window of the 1-year kubelet /
-      # API-server certs. To the kubelet, those certs now look EXPIRED, so its
-      # TLS to the API server fails and node-01 falls out of the cluster.
-      # A re-run while the clock is still ahead (not stepped back below the
-      # mark) leaves it alone rather than stacking another 400 days.
-      MARK=/root/kubelings-clock-skewed
-      if [ ! -s "$MARK" ] || [ "$(date +%s)" -lt "$(cat "$MARK")" ]; then
-        if ! date -s '+400 days' >/dev/null 2>&1; then
-          timedatectl set-time "$(date -d '+400 days' '+%Y-%m-%d %H:%M:%S')" >/dev/null 2>&1 || true
-        fi
-        date +%s >"$MARK"
-      fi
-
-      systemctl restart kubelet >/dev/null 2>&1 || true
-
-      echo "node-01's clock is now ~400 days fast and time sync is off."
-      echo "From cplane-01 it's going NotReady; the kubelet's TLS to the API"
-      echo "server fails with x509 'certificate has expired or is not yet valid'."
-      echo
-      echo "Diagnose on node-01:"
-      echo "    date ; timedatectl                       # how far off is it?"
-      echo "    journalctl -u kubelet -n 30 --no-pager   # x509 expiry errors"
-      echo
-      echo "Restore correct time by turning synchronisation back on, then confirm"
-      echo "node-01 is Ready again."
-  verify_done:
-    needs:
-      - init_scenario
-    machine: node-01
+    machine: cplane-01
     user: root
     timeout_seconds: 120
     run: |
-      CONF=/etc/kubernetes/kubelet.conf
+      set -euo pipefail
+      REF=/root/kubelings-clock-ref
 
-      # Require time sync to be back on — the real fix is restoring NTP, not
-      # hand-setting the clock once.
-      ntp="$(timedatectl show -p NTP --value 2>/dev/null || true)"
-      if [ "$ntp" != "yes" ]; then
-        echo "not yet: time synchronisation is off (NTP=$ntp)."
-        echo "         Turn it back on: 'timedatectl set-ntp true' and start your"
-        echo "         time service (chronyd / systemd-timesyncd), then let it sync."
-        exit 1
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
+
+      # The true boot time, recorded once per boot while the clock is still
+      # right (the VM sets it from the host at boot). The check measures the
+      # clock against it, and a re-run skews from it rather than stacking.
+      boot=$(cat /proc/sys/kernel/random/boot_id)
+      if [ "$(sed -n 1p "$REF" 2>/dev/null)" != "$boot" ]; then
+        printf '%s\n%s\n' "$boot" "$(( $(date +%s) - $(cut -d. -f1 /proc/uptime) ))" >"$REF"
       fi
+      epoch=$(sed -n 2p "$REF")
 
-      if ! systemctl is-active --quiet kubelet; then
-        echo "not yet: the kubelet on node-01 isn't running."
-        exit 1
-      fi
+      # Step the clock ~400 days back: before every cert k3s issued, so the
+      # kubelet's (and kubectl's) TLS to the API server fails "not yet valid".
+      # Going back, not forward, so a k3s restart can't rotate certs to the
+      # wrong date.
+      date -s "@$(( epoch + $(cut -d. -f1 /proc/uptime) - 400*86400 ))" >/dev/null
 
-      if [ ! -s "$CONF" ]; then
-        echo "not yet: no $CONF on node-01 — can't reach the API from here."
-        exit 1
-      fi
-
-      # The cluster's own TLS is the time oracle: if node-01's clock were still
-      # skewed, this call would fail x509 validation. Ready proves time is sane
-      # AND the kubelet has re-authenticated.
-      ready="$(kubectl --kubeconfig="$CONF" get node node-01 \
-        -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null || true)"
-      if [ "$ready" != "True" ]; then
-        echo "not yet: node-01 is Ready=$ready. If time only just corrected, give the"
-        echo "         kubelet a few seconds to re-establish TLS, then re-check."
-        echo "         (still x509 errors in 'journalctl -u kubelet'? the clock is"
-        echo "          not yet synced — 'chronyc makestep' can force an immediate step.)"
-        exit 1
-      fi
-
-      echo "PASS — time sync is on, node-01's clock is trusted again, and it's Ready."
+      echo "This node's clock is now ~400 days behind. kubectl and the kubelet's"
+      echo "TLS to the API server fail with x509 'certificate has expired or is"
+      echo "not yet valid'."
       echo
-      timedatectl | grep -Ei 'Local time|synchronized|NTP service' || true
+      echo "Diagnose as root (su -, password: kubelings):"
+      echo "    date"
+      echo "    journalctl -u k3s -n 50 --no-pager | grep x509"
+      echo
+      echo "This VM runs no NTP daemon. Put the clock right from an authoritative"
+      echo "source, then confirm the node is Ready again."
+  verify_done:
+    needs:
+      - init_scenario
+    machine: cplane-01
+    user: root
+    timeout_seconds: 120
+    run: |
+      REF=/root/kubelings-clock-ref
+      if [ "$(sed -n 1p "$REF" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)" ]; then
+        drift=$(( $(date +%s) - $(sed -n 2p "$REF") - $(cut -d. -f1 /proc/uptime) ))
+        if [ "${drift#-}" -gt 120 ]; then
+          echo "not yet: the clock is still off by ${drift}s ($(date -u))."
+          echo "         Step it to real time — an HTTP Date header is a source that"
+          echo "         doesn't need TLS:  curl -sI http://deb.debian.org | grep -i '^date'"
+          exit 1
+        fi
+      fi
+
+      # The cluster's own TLS is the time oracle too: a skewed clock fails x509.
+      if ! kubectl --request-timeout=5s get --raw=/readyz >/dev/null 2>&1; then
+        echo "not yet: the API server isn't answering over TLS yet."
+        echo "         kubectl get --raw=/readyz   # still x509 errors? the clock is off"
+        exit 1
+      fi
+
+      ready="$(kubectl --request-timeout=5s get nodes \
+        -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+      if [ "$ready" != "True" ]; then
+        echo "not yet: the node is Ready=${ready:-unknown}. If time only just corrected,"
+        echo "         give the kubelet a few seconds to re-establish TLS, then re-check."
+        exit 1
+      fi
+
+      echo "PASS — the clock is right, TLS validates again, and the node is Ready."
+      echo
+      date -u
 ---
