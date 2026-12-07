@@ -21,15 +21,24 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
+      done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
       kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # Pin every replica onto ONE worker — the way "it was faster on that node"
       # or a leftover nodeSelector does it in real clusters.
+      # items[*], not items[0]: a cluster with no workers returns nothing instead of an error.
       PIN=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' \
-              -o jsonpath='{.items[0].metadata.name}')
-      [ -n "$PIN" ] || PIN=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+              -o jsonpath='{.items[*].metadata.name}' | awk '{print $1}')
+      [ -n "$PIN" ] || PIN=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' | awk '{print $1}')
       kubectl -n "$NS" delete deploy checkout --ignore-not-found
       kubectl -n "$NS" delete svc checkout --ignore-not-found
       kubectl apply -n "$NS" -f - <<YAML
@@ -91,6 +100,12 @@ tasks:
       np=$(kubectl -n "$NS" get svc checkout -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null)
       if [ "$np" != "30090" ]; then
         echo "not yet: Service checkout must stay a NodePort on 30090 (got '${np:-none}')"; exit 1
+      fi
+      # On a one-node cluster the pinned pods already sit on every node, so the
+      # traffic test alone would pass the broken spec: the pin itself must go.
+      pin=$(kubectl -n "$NS" get deploy checkout -o jsonpath='{.spec.template.spec.nodeSelector.kubernetes\.io/hostname}' 2>/dev/null)
+      if [ -n "$pin" ]; then
+        echo "not yet: checkout is still pinned to $pin — with Local, every other node in the rotation blackholes :30090"; exit 1
       fi
       nodes=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' \
                 -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')

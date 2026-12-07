@@ -5,13 +5,14 @@ name: ha-control-plane-unit
 ---
 
 
-> **☁ iximiuz Labs only.** Real 3-node HA — etcd quorum, a load balancer, a
-> floating endpoint — needs multiple machines, so it can't run on your local
-> `kind` cluster. Read the full topology below; then the drill at the bottom
-> runs the one slice a *single* control plane can still prove for real:
-> **leader election**. You'll kill the scheduler's Lease holder on a live node
-> and watch a new identity take over — the exact machinery that, on a real HA
-> cluster, moves the leader to a surviving node. Builds on `kubeadm-bootstrap`
+> **Root on the node.** Real 3-node HA — etcd quorum, a load balancer, a
+> floating endpoint — needs multiple machines. This lab is a single k3s
+> server, so read the full topology below (kubeadm and k3s side by side); the
+> drill at the bottom then runs the one slice a *single* server can still
+> prove for real: **leader election**. You'll kill the scheduler's Lease
+> holder on a live node and watch a new identity take over — the exact
+> machinery that, on a real HA cluster, moves the leader to a surviving node.
+> `su -` (password `kubelings`) gives you root. Builds on `kubeadm-bootstrap`
 > (7.10); read that first.
 
 ## Why one control-plane node is a countdown
@@ -47,6 +48,12 @@ Decoupled failure domains, double the machines. Managed clouds run this
 shape for you; self-managed shops mostly run stacked and accept the
 coupling.
 
+k3s offers the same choice with its own names: **embedded etcd** (stacked —
+the first server starts with `--cluster-init`, etcd runs inside each `k3s
+server` process) or an **external datastore** (`--datastore-endpoint`
+pointing at etcd, or at MySQL/PostgreSQL through kine). A single server's
+default, SQLite, is neither: it can't be shared, so it can't be HA.
+
 ## Decision 2 — the endpoint (irreversible, again)
 
 Every kubelet, every kubeconfig, every join ticket names *one* API address.
@@ -69,6 +76,13 @@ second.
 `--upload-certs` stashes the CA bundle encrypted in a Secret so joining CP
 nodes can fetch it (expires after 2h; `kubeadm init phase upload-certs
 --upload-certs` re-arms it).
+
+k3s calls it the **fixed registration address**: a DNS name or VIP in front
+of the servers, added to the serving certificate with `--tls-san` on every
+server, and used as `--server https://<address>:6443` by everything that
+joins. The CA travels differently: it lives in the datastore, and the
+cluster **token** both authenticates a joining node and decrypts that
+bootstrap data.
 
 ## Who answers on that endpoint
 
@@ -94,9 +108,20 @@ generates its component certs, writes its static-pod manifests, and (if
 stacked) its etcd member joins the Raft cluster. Repeat once more; quorum
 at three.
 
+The k3s equivalent, on each additional server:
+
+```sh
+k3s server --server https://api.cluster.example:6443 --token <cluster token> \
+  --tls-san api.cluster.example
+```
+
+The new server pulls the CA from the datastore, issues its own certs, and its
+embedded etcd joins as a new member.
+
 ```sh
 kubectl get nodes -l node-role.kubernetes.io/control-plane
-kubectl -n kube-system exec etcd-cp1 -- etcdctl member list …   # 3 members
+kubectl -n kube-system exec etcd-cp1 -- etcdctl member list …   # kubeadm: 3 members
+etcdctl member list …                                           # k3s: run on a server node
 ```
 
 ## The singletons: leader election
@@ -116,7 +141,12 @@ The holder renews every few seconds (those renewals are the
 `system-leader-election` APF lane from 7.8 — now you know why it outranks
 everything). Leader dies → lease expires (~15s) → another replica acquires
 it → reconciliation resumes. Watch a failover live: `kubectl get lease
-kube-scheduler -n kube-system -w` while stopping the leader's kubelet.
+kube-scheduler -n kube-system -w` while stopping the leader's kubelet (on
+kubeadm) or its `k3s` service (on k3s).
+
+k3s detail: a single server on SQLite switches leader election off (one
+replica, nothing to fight over). With embedded etcd it's on, because a second
+server could join at any moment.
 
 ## Concept validation on a laptop
 
@@ -151,8 +181,8 @@ still a majority.
 - HA = odd etcd count (quorum) + N stateless apiservers (LB) + leader
   election for the singletons. Three different replication strategies, one
   cluster.
-- `--control-plane-endpoint` on day one, always — the second irreversible
-  flag.
+- `--control-plane-endpoint` (kubeadm) / fixed registration address plus
+  `--tls-san` (k3s) on day one, always — the second irreversible decision.
 - Stacked etcd couples failure domains; external decouples them at double
   the machine cost. Know which one you're running before the incident.
 - A VIP/LB nobody health-checks, or DNS pinned to one node, is fake HA —
@@ -162,11 +192,25 @@ still a majority.
 
 ## Your turn
 
-This playground has one control-plane node, so you can't build real
-etcd-quorum HA here — but the **leader-election** machinery is fully alive on
-a single node, and it's the half people understand least. `init` recorded who
-currently holds the `kube-scheduler` Lease. That `holderIdentity` is
-`<node>_<uuid>` — a specific *process*.
+This lab is one k3s server, so you can't build real etcd-quorum HA here —
+but it already runs the HA-capable pieces. `init` switched it to embedded
+etcd (if an earlier lesson hadn't), which also turned on leader election. As
+root, look at the etcd side first:
+
+```sh
+C=/var/lib/rancher/k3s/server/tls/etcd
+etcdctl --endpoints=https://127.0.0.1:2379 --cacert=$C/server-ca.crt \
+  --cert=$C/server-client.crt --key=$C/server-client.key member list -w table
+```
+
+One member: quorum is 1 of 1, so losing it loses the cluster — the countdown
+from the top of this page. A second server joining with `--server` would show
+up here as a second member (and, at two, make things *worse*: quorum 2 of 2).
+
+The **leader-election** machinery, though, is fully alive on a single node,
+and it's the half people understand least. `init` recorded who currently
+holds the `kube-scheduler` Lease. That `holderIdentity` is `<node>_<uuid>` —
+a specific *process*.
 
 Kill that process and prove a **new identity** has to acquire the Lease before
 scheduling can resume:
@@ -207,31 +251,27 @@ writes need a majority
 <details>
 <summary>Hint</summary>
 
-The scheduler is a **static pod**, and that changes how you kill it. The
-reflex — `kubectl delete pod kube-scheduler-cplane-01` — does *not* work here:
-that deletes only the API **mirror** object, and the kubelet immediately
-re-creates the mirror pointing at the **same still-running container**. The
-process never died, so the `holderIdentity` never changes. Try it and watch
-the Lease sit unchanged.
+On k3s the scheduler isn't a pod at all: the API server, scheduler and
+controller-manager all run inside the one `k3s` process, so there is nothing
+in `kube-system` to delete. (On kubeadm it's a static pod, and `kubectl
+delete pod kube-scheduler-<node>` doesn't work either — that only removes
+the API mirror; the container keeps running and keeps the Lease.)
 
-To actually kill the leader you have to restart the *container*. The blunt,
-reliable way (the same move as the cert-rotation lab): bounce its manifest so
-the kubelet tears the pod down and builds a fresh one — new process, new uuid.
+To kill the leader you restart the process that holds it — new process, new
+uuid:
 
 ```sh
 kubectl -n kube-system get lease kube-scheduler \
-  -o jsonpath='{.spec.holderIdentity}{"\n"}'          # before
+  -o jsonpath='{.spec.holderIdentity}{"\n"}'           # before
 
-mv /etc/kubernetes/manifests/kube-scheduler.yaml /tmp/ && sleep 8 \
-  && mv /tmp/kube-scheduler.yaml /etc/kubernetes/manifests/
+su -c 'systemctl restart k3s'                          # password: kubelings
 
-# the old holder's Lease expires (~15s), the new process acquires it
-kubectl -n kube-system get lease kube-scheduler -w
+kubectl -n kube-system get lease kube-scheduler -w     # the new holder
 ```
 
-Watch it as a story: `kubectl get lease kube-scheduler -n kube-system -w`
-shows the holder go stale, then flip to a new uuid. (Bouncing
-`kube-controller-manager` instead won't satisfy the check — it pins the
+Restarting k3s doesn't touch your pods: its unit only kills the k3s process,
+and the containers keep running. (Restarting just the controller-manager
+isn't an option here, and wouldn't satisfy the check anyway — it pins the
 scheduler Lease specifically.)
 
 </details>
@@ -256,16 +296,14 @@ Solve the task above — this check turns green once verification passes.
 # 1 · who holds the scheduler Lease right now
 kubectl -n kube-system get lease kube-scheduler \
   -o jsonpath='{.spec.holderIdentity}{"\n"}'
-# cplane-01_1a2b3c…   <- a specific process
+# lab_1a2b3c…   <- a specific process
 
-# 2 · kill that leader for real — a static pod needs its CONTAINER restarted,
-#     not its mirror deleted. Bounce the manifest:
-mv /etc/kubernetes/manifests/kube-scheduler.yaml /tmp/ && sleep 8 \
-  && mv /tmp/kube-scheduler.yaml /etc/kubernetes/manifests/
+# 2 · kill that leader for real: on k3s the scheduler lives in the k3s process
+su -c 'systemctl restart k3s'                     # password: kubelings
 
-# 3 · the old lease goes stale (~15s), a new process acquires it
+# 3 · a new process acquires the Lease and renews it every few seconds
 kubectl -n kube-system get lease kube-scheduler -w
-# holderIdentity: cplane-01_9f8e7d…   <- new uuid, renewing every few seconds
+# holderIdentity: lab_9f8e7d…   <- new uuid
 ```
 
 ## Root cause, restated

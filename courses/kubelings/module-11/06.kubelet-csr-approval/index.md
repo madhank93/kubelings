@@ -21,12 +21,11 @@ tasks:
     timeout_seconds: 120
     run: |
       set -euo pipefail
-      KC=/etc/kubernetes/admin.conf
       NAME=kubelings-node-csr
       D=$(mktemp -d)
 
       # Clean any leftover from a prior attempt.
-      kubectl --kubeconfig="$KC" delete csr "$NAME" >/dev/null 2>&1 || true
+      kubectl delete csr "$NAME" >/dev/null 2>&1 || true
 
       # Forge exactly the CSR a kubelet submits for its SERVING cert: subject
       # O=system:nodes, CN=system:node:<name>, plus a SAN for the node. The
@@ -40,7 +39,7 @@ tasks:
         -out "$D/k.csr" >/dev/null 2>&1
       REQ=$(base64 -w0 "$D/k.csr")
 
-      cat <<EOF | kubectl --kubeconfig="$KC" apply -f - >/dev/null
+      cat <<EOF | kubectl apply -f - >/dev/null
       apiVersion: certificates.k8s.io/v1
       kind: CertificateSigningRequest
       metadata:
@@ -57,7 +56,6 @@ tasks:
 
       echo "A node's kubelet SERVING-cert CSR is Pending: $NAME"
       echo
-      echo "On cplane-01:"
       echo "    kubectl get csr"
       echo "    kubectl get csr $NAME -o yaml     # inspect what it's requesting"
       echo
@@ -71,13 +69,12 @@ tasks:
     user: root
     timeout_seconds: 120
     run: |
-      KC=/etc/kubernetes/admin.conf
       NAME=kubelings-node-csr
 
-      approved="$(kubectl --kubeconfig="$KC" get csr "$NAME" \
+      approved="$(kubectl get csr "$NAME" \
         -o jsonpath='{.status.conditions[?(@.type=="Approved")].status}' 2>/dev/null || true)"
       if [ -z "$approved" ]; then
-        if ! kubectl --kubeconfig="$KC" get csr "$NAME" >/dev/null 2>&1; then
+        if ! kubectl get csr "$NAME" >/dev/null 2>&1; then
           echo "not yet: CSR '$NAME' is gone — re-run init for this lesson."
         else
           echo "not yet: '$NAME' is still Pending — approve it:"
@@ -87,7 +84,7 @@ tasks:
       fi
 
       # Approval alone isn't the finish line: the signer must have ISSUED a cert.
-      cert="$(kubectl --kubeconfig="$KC" get csr "$NAME" \
+      cert="$(kubectl get csr "$NAME" \
         -o jsonpath='{.status.certificate}' 2>/dev/null || true)"
       if [ -z "$cert" ]; then
         echo "not yet: '$NAME' is Approved but no certificate has been issued yet."
@@ -98,5 +95,5 @@ tasks:
 
       echo "PASS — '$NAME' is Approved and a client certificate was issued."
       echo
-      kubectl --kubeconfig="$KC" get csr "$NAME" 2>/dev/null || true
+      kubectl get csr "$NAME" 2>/dev/null || true
 ---

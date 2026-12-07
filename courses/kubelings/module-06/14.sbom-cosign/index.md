@@ -16,15 +16,16 @@ tasks:
     init: true
     machine: cplane-01
     user: root
-    timeout_seconds: 300
+    # The cosign binary is ~140 MB: about a minute at the lab's bandwidth cap.
+    timeout_seconds: 600
     run: |
       set -euo pipefail
       # cosign is not preinstalled — pin and install it.
       COSIGN_VERSION=v3.1.1
-      if ! command -v cosign >/dev/null 2>&1; then
+      if ! /usr/local/bin/cosign version 2>/dev/null | grep -q "$COSIGN_VERSION"; then
         os=$(uname -s | tr '[:upper:]' '[:lower:]')
         arch=$(uname -m); case "$arch" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; esac
-        curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-${os}-${arch}" -o /tmp/cosign
+        curl -fsSL --retry 3 "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-${os}-${arch}" -o /tmp/cosign
         install /tmp/cosign /usr/local/bin/cosign
       fi
       mkdir -p /tmp/kubelings-cosign

@@ -1,9 +1,8 @@
-> **☁ iximiuz Labs only.** Audit policy is a kube-apiserver flag plus a file on
+> **Root on the node.** Audit policy is a kube-apiserver flag plus a file on
 > the control-plane node — host-level wiring, outside the kubectl sandbox
-> (M6.8's confinement note), so this one can't run on your local `kind`
-> cluster. Here it runs on a real, disposable control-plane VM: read the
-> runbook, then wire it for real at the bottom. Deep dive behind survey §2 of
-> `control-plane-hardening`.
+> (M6.8's confinement note). This lab is a single k3s server: `su -`
+> (password `kubelings`) gives you root. Read the runbook, then wire it for
+> real at the bottom. Deep dive behind survey §2 of `control-plane-hardening`.
 
 ## The question you can't answer right now
 
@@ -33,7 +32,8 @@ Metadata catch-all.
 
 ## 2 · A production-shaped policy
 
-`/etc/kubernetes/audit/policy.yaml`:
+`/etc/rancher/k3s/audit-policy.yaml` on this lab (on kubeadm the convention
+is `/etc/kubernetes/audit/policy.yaml`):
 
 ```yaml
 apiVersion: audit.k8s.io/v1
@@ -87,18 +87,31 @@ into the audit log, creating the leak you're auditing for.
 
 ## 3 · Wire the apiserver
 
-`/etc/kubernetes/manifests/kube-apiserver.yaml` (static pod; kubelet
-restarts it on save):
+On **kubeadm**, the flags go into `/etc/kubernetes/manifests/kube-apiserver.yaml`
+(a static pod the kubelet restarts on save), plus hostPath mounts for the
+policy dir (readOnly) and the log dir — the API server runs in a container
+and can't see host files it wasn't given.
+
+On **k3s** (this lab), the API server runs inside the `k3s` process on the
+host, so there's nothing to mount: the flags go into the k3s server config,
+and a restart applies them. A drop-in keeps them in their own file —
+`kube-apiserver-arg+` *appends* to the list instead of replacing what other
+files set:
 
 ```yaml
-- --audit-policy-file=/etc/kubernetes/audit/policy.yaml
-- --audit-log-path=/var/log/kubernetes/audit/audit.log
-- --audit-log-maxsize=100      # MB per file
-- --audit-log-maxbackup=5
-- --audit-log-maxage=30        # days
+# /etc/rancher/k3s/config.yaml.d/30-audit.yaml
+kube-apiserver-arg+:
+  - audit-policy-file=/etc/rancher/k3s/audit-policy.yaml
+  - audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log
+  - audit-log-maxsize=100      # MB per file
+  - audit-log-maxbackup=5
+  - audit-log-maxage=30        # days
 ```
 
-…plus hostPath mounts for both the policy dir (readOnly) and the log dir.
+```sh
+systemctl restart k3s
+```
+
 The log is JSON-lines; each event carries `auditID`, `user.username`,
 `verb`, `objectRef`, `responseStatus`, and RBAC's verdict in
 `annotations."authorization.k8s.io/reason"` — the *why* behind every allow.
@@ -134,19 +147,19 @@ exactly when needed — Datadog's lesson (M8.6), applied to forensics.
 
 ## Your turn
 
-`init` created **`kubelings/db-creds`** and two empty directories. Right now
-the cluster cannot tell you who has read that Secret. Fix that:
+`init` created **`kubelings/db-creds`**. Right now the cluster cannot tell you
+who has read that Secret. Fix that, as root:
 
-1. Write `/etc/kubernetes/audit/policy.yaml` (§2 is a working starting point).
-2. Wire the `--audit-policy-file` and `--audit-log-path` flags into the
-   kube-apiserver static pod, with hostPath mounts for **both** directories —
-   the policy dir read-only, the log dir writable (§3).
-3. Once the apiserver is back, read the Secret so there's an event to find:
+1. Write `/etc/rancher/k3s/audit-policy.yaml` (§2 is a working starting
+   point).
+2. Wire `audit-policy-file` and `audit-log-path` into the API server through
+   the k3s config (§3) and restart k3s.
+3. Once the API is back, read the Secret so there's an event to find:
    `kubectl -n kubelings get secret db-creds -o yaml`
 
-The check looks for a recorded `get` of `db-creds` in the audit log — **and**
-verifies the event does *not* contain the Secret's value. Getting the level
-right is the point, not just getting logging on.
+The check looks for a recorded `get` of `db-creds` since `init` in the audit
+log — **and** verifies the event does *not* contain the Secret's value.
+Getting the level right is the point, not just getting logging on.
 
 <figure class="lesson-diagram">
 <img src="/diagrams/audit-policy-stages.svg" alt="audit-policy stages diagram" loading="lazy">

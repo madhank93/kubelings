@@ -65,21 +65,23 @@ Let's see it with your own eyes.
 <details>
 <summary>Hint</summary>
 
-etcd runs as a static pod on the control-plane node. `etcdctl` is inside its
-container; the client certs are on the node. On this kind cluster:
+This lab runs k3s, whose embedded etcd lives inside the `k3s` process on the
+node — there's no etcd pod to exec into. Read it from the node as root, with
+`etcdctl` and the client certs k3s keeps under
+`/var/lib/rancher/k3s/server/tls/etcd/`:
 
 ```sh
-kubectl -n kube-system exec -it etcd-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}' | sed 's/.*/&/;s/^/kubelings-control-plane/' 2>/dev/null || echo kubelings-control-plane) -- sh -c '
-  ETCDCTL_API=3 etcdctl \
-    --cacert /etc/kubernetes/pki/etcd/ca.crt \
-    --cert /etc/kubernetes/pki/etcd/server.crt \
-    --key /etc/kubernetes/pki/etcd/server.key \
-    get /registry/configmaps/kubelings/etcd-proof --print-value-only'
+su -                                   # password: kubelings
+C=/var/lib/rancher/k3s/server/tls/etcd
+etcdctl --endpoints=https://127.0.0.1:2379 \
+  --cacert=$C/server-ca.crt --cert=$C/server-client.crt --key=$C/server-client.key \
+  get /registry/configmaps/kubelings/etcd-proof --print-value-only
 ```
 
-You'll see your `i-was-here` marker in the raw stored object. (The exact etcd pod
-name is `etcd-<control-plane-node>`; `kubectl -n kube-system get pod | grep etcd`
-if the one-liner's guess is off.)
+You'll see your `i-was-here` marker in the raw stored object. (A fresh k3s
+server keeps its state in SQLite behind kine, an etcd-API shim; this lesson's
+setup switched the lab to embedded etcd, so the keys are the same ones a
+kubeadm cluster stores.)
 
 </details>
 

@@ -17,31 +17,52 @@ tasks:
     init: true
     machine: cplane-01
     user: root
-    timeout_seconds: 300
+    timeout_seconds: 600
     run: |
       set -euo pipefail
       NS=kubelings
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
+      done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
       kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
       # Metrics pipeline first: the recommender is blind without it.
-      kubectl apply --server-side --force-conflicts -f \
-        https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
-      # Lab-only: kubelets here use self-signed serving certs.
-      kubectl -n kube-system patch deploy metrics-server --type=json -p '[
-        {"op": "add", "path": "/spec/template/spec/containers/0/args/-",
-         "value": "--kubelet-insecure-tls"}
-      ]' || true
-      kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
+      # Clusters that ship metrics-server (k3s does) keep their own.
+      if ! kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1; then
+        kubectl apply --server-side --force-conflicts -f \
+          https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
+        # Lab-only: kubelets here use self-signed serving certs.
+        kubectl -n kube-system patch deploy metrics-server --type=json -p '[
+          {"op": "add", "path": "/spec/template/spec/containers/0/args/-",
+           "value": "--kubelet-insecure-tls"}
+        ]'
+      fi
+      # Wait for Available, not rollout status: right after a lab boots, k3s's
+      # metrics-server can carry a stale ProgressDeadlineExceeded, which makes
+      # rollout status fail at once even though its pod is coming up.
+      kubectl -n kube-system wait deploy/metrics-server --for=condition=Available --timeout=180s
       # VPA, pinned release manifests — recommender only (no updater, no
       # admission webhook: recommendations without any pod mutation).
-      VPA_TAG=vertical-pod-autoscaler-1.7.0
-      BASE="https://raw.githubusercontent.com/kubernetes/autoscaler/${VPA_TAG}/vertical-pod-autoscaler/deploy"
-      kubectl apply --server-side --force-conflicts -f "$BASE/vpa-v1-crd-gen.yaml"
-      kubectl apply --server-side --force-conflicts -f "$BASE/vpa-rbac.yaml"
-      kubectl apply --server-side --force-conflicts -f "$BASE/recommender-deployment.yaml"
-      kubectl -n kube-system rollout status deploy/vpa-recommender --timeout=180s
+      # Installed once per lab: a re-run reuses it rather than re-downloading,
+      # and the fetch retries transient download errors.
+      if ! kubectl get crd verticalpodautoscalers.autoscaling.k8s.io >/dev/null 2>&1 \
+         || ! kubectl -n kube-system get deploy vpa-recommender >/dev/null 2>&1; then
+        VPA_TAG=vertical-pod-autoscaler-1.7.0
+        BASE="https://raw.githubusercontent.com/kubernetes/autoscaler/${VPA_TAG}/vertical-pod-autoscaler/deploy"
+        for f in vpa-v1-crd-gen.yaml vpa-rbac.yaml recommender-deployment.yaml; do
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$f" \
+            | kubectl apply --server-side --force-conflicts -f -
+        done
+      fi
+      # Its image is not preloaded, and a first pull can take minutes.
+      kubectl -n kube-system wait deploy/vpa-recommender --for=condition=Available --timeout=420s
       # A workload with real, measurable usage: a modest CPU burner.
       kubectl apply -n "$NS" -f - <<'YAML'
       apiVersion: apps/v1

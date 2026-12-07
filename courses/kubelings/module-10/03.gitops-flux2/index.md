@@ -20,6 +20,14 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
+      done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
@@ -33,6 +41,9 @@ tasks:
       kubectl -n flux-system delete networkpolicy --all --ignore-not-found
       kubectl -n flux-system rollout status deploy/source-controller --timeout=180s
       kubectl -n flux-system rollout status deploy/kustomize-controller --timeout=180s
+      # Fresh CRDs can lag the API's discovery; applying a CR too early fails.
+      kubectl wait --for=condition=Established --timeout=60s \
+        crd/gitrepositories.source.toolkit.fluxcd.io crd/kustomizations.kustomize.toolkit.fluxcd.io
       kubectl apply -f - <<'YAML'
       apiVersion: source.toolkit.fluxcd.io/v1
       kind: GitRepository

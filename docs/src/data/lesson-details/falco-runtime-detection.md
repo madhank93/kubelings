@@ -91,7 +91,7 @@ Trigger and observe:
 
 ```sh
 kubectl run alarm-test --image=busybox:1.36 --restart=Never -- sleep 300
-kubectl exec -it alarm-test -- sh -c 'id'   # tty-less: quiet
+kubectl exec alarm-test -- sh -c 'id'      # tty-less: quiet
 kubectl exec -it alarm-test -- sh           # interactive: alert
 kubectl -n falco logs ds/falco | grep "Shell in container"
 # 21:14:07.421: Warning Shell in container (user=root container=alarm-test …)
