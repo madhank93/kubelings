@@ -19,6 +19,8 @@ tasks:
     timeout_seconds: 240
     run: |
       set -euo pipefail
+      # helm reads kubeconfig itself; k3s keeps it outside root's home.
+      [ -n "${KUBECONFIG:-}" ] || [ -s "${HOME:-/root}/.kube/config" ] || export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
       NS=kubelings
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
