@@ -45,7 +45,7 @@ tasks:
           spec:
             containers:
               - name: app
-                image: quay.io/brancz/prometheus-example-app:v0.5.0
+                image: quay.io/brancz/prometheus-example-app:v0.6.0
                 ports: [{name: http, containerPort: 8080}]
                 resources:
                   requests: {cpu: 10m, memory: 32Mi}

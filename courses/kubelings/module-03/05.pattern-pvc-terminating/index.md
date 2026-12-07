@@ -31,7 +31,6 @@ tasks:
         name: data-old
       spec:
         accessModes: [ReadWriteOnce]
-        storageClassName: standard
         resources:
           requests: {storage: 1Gi}
       ---
