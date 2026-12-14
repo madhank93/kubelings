@@ -20,8 +20,6 @@ tasks:
     timeout_seconds: 300
     run: |
       set -euo pipefail
-      # helm reads kubeconfig itself; k3s keeps it outside root's home.
-      [ -n "${KUBECONFIG:-}" ] || [ -s "${HOME:-/root}/.kube/config" ] || export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
       NS=kubelings
       # Undo node state other lessons plant (cordons, taints, labels). A tainted
       # node keeps pods Pending, and NoExecute also stalls the namespace delete.

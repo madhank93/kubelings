@@ -82,7 +82,7 @@ kubectl -n kubelings describe pvc analytics-data | tail -5
 <details>
 <summary>Hint</summary>
 
-This cluster ships the `local-path` class (k3s' local-path provisioner), marked default:
+kind ships the `standard` class (local-path provisioner), marked default:
 
 ```sh
 kubectl -n kubelings delete pvc analytics-data
@@ -93,14 +93,14 @@ metadata:
   name: analytics-data
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: local-path
+  storageClassName: standard
   resources:
     requests: {storage: 1Gi}
 EOF
 ```
 
 (Or omit `storageClassName` entirely → the default class answers.) The Pending
-pod picks the new claim up automatically. `local-path` uses
+pod picks the new claim up automatically. `standard` uses
 `WaitForFirstConsumer`, so the PVC binds the moment the pod schedules.
 
 </details>

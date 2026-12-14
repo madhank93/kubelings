@@ -20,8 +20,6 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      # The lab terminal runs as learner; this is how it gets root on the node.
-      echo 'root:kubelings' | /usr/sbin/chpasswd
       # Undo node state other lessons plant (cordons, taints, labels). A tainted
       # node keeps pods Pending, and NoExecute also stalls the namespace delete.
       for n in $(kubectl get nodes -o name); do
