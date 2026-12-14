@@ -4,5 +4,5 @@ etcd: "etcd now"
 snap: "snapshot file"
 new:  "restored data dir"
 
-etcd -> snap: "snapshot save"
+etcd -> snap: "etcdctl save"
 snap -> new:  "restore, then restart"

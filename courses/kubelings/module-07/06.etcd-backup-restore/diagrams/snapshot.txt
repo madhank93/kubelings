@@ -3,7 +3,7 @@
      │         │      
      └─────────┘      
           │           
-    snapshot save     
+    etcdctl save      
           │           
           ▼           
    ┌──────────────┐   
