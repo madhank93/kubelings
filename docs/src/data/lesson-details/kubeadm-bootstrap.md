@@ -1,10 +1,11 @@
-> **☁ iximiuz Labs only.** kubeadm runs as root on real machines — host-level,
-> outside the kubectl sandbox — so this can't run on your local `kind` cluster.
-> Read the full `init → join` runbook below; then, since this playground is
-> *already* a live cluster (you can't re-`init` one), the drill at the bottom
-> exercises the **join half for real**: `init` tears worker `node-02` out, and
-> you bring it back with a fresh `kubeadm join`. Upgrades are deliberately *not*
-> here — that's M8.7 (`upgrade-runbook`), same tool, different day.
+> **Root on the node.** Bootstrapping runs as root on real machines —
+> host-level, outside the kubectl sandbox. Read the full kubeadm
+> `init → join` runbook below; then, since this lab is *already* a live
+> single-node k3s cluster (you can't re-`init` one), the drill at the bottom
+> exercises the **join half for real**: you mint the credentials a new worker
+> needs and write its join command. The lab terminal runs as `learner`; `su -`
+> (password `kubelings`) gives you root. Upgrades are deliberately *not* here
+> — that's M8.7 (`upgrade-runbook`), same tool, different day.
 
 ## What kubeadm is (and isn't)
 
@@ -133,27 +134,44 @@ iptables yourself — reset tells you what it left behind).
 - CKA's Installation & Configuration domain (~25%) is this page plus the
   upgrade runbook (M8.7) and HA (next lesson).
 
+## The same join on k3s
+
+This lab runs **k3s**, which folds kubeadm's ceremony into its own binary —
+`k3s server` is the `init`, `k3s agent` is the `join`, and the CNI (Flannel)
+ships built in. The join credentials are the same two ideas:
+
+```sh
+k3s token create --ttl 2h          # a bootstrap token, the same kind kubeadm makes
+# K10<sha256 of the cluster CA>::<id>.<secret>
+k3s agent --server https://<server>:6443 --token K10…::<id>.<secret>
+```
+
+The `<id>.<secret>` part is an ordinary Kubernetes bootstrap token — a
+`bootstrap-token-<id>` Secret in `kube-system`, with an expiry, listed by
+`k3s token list`. The `K10<hash>::` prefix is k3s's ca-cert-hash, folded into
+the token: the joining agent fetches the server's CA, hashes it, and refuses
+to continue if it doesn't match. Token = *may I?*, hash = *is this really
+you?* — exactly kubeadm's split.
+
 ## Your turn
 
-You can't `kubeadm init` a cluster that's already running — so this drill is
-the other half of the ceremony, the one you actually repeat in production:
-**join**. `init` ran `kubeadm reset` on worker `node-02` and stopped its
-kubelet. From `cplane-01` it now reads NotReady and then disappears
-altogether — no `kubelet.conf`, no PKI, no membership.
+You can't `init` a cluster that's already running, and this lab has no second
+machine to join — so this drill is the part of the join you do on the control
+plane, the part people get wrong: **minting the ticket**. `init` revoked every
+bootstrap token on the cluster (the one printed at install time leaked into a
+chat log). A new worker is waiting.
 
-Bring it back Ready, using the real bootstrap-token flow:
+Hand it a working join command:
 
-1. On **cplane-01**, drop the stale Node object first —
-   `kubectl delete node node-02`. (A reset node's API object lingers as
-   `Ready`; skip this and the join aborts with *"a Node named node-02 already
-   exists"*. Removing a dead node before re-provisioning is the real runbook.)
-2. Still on **cplane-01**, mint a join ticket — the printed command carries a
-   fresh token *and* the CA cert hash: `kubeadm token create --print-join-command`.
-3. Run that `kubeadm join …` line on **node-02**, as root.
-4. Watch node-02 go from gone → NotReady → Ready as the CNI DaemonSet lands.
+1. Get root (`su -`) and mint a fresh bootstrap token **that expires** —
+   `k3s token create --ttl <duration>`.
+2. Write the full join command the worker would run into
+   `/root/join-command.txt`: `k3s agent --server https://<this node's IP>:6443
+   --token <the token you minted>`.
 
-The check runs on node-02 and passes once it holds a *freshly issued*
-`kubelet.conf` (newer than the reset) and the cluster reports it Ready.
+The check reads that file and proves the token would really work: it carries
+this cluster's CA hash, it authenticates to the API server as a bootstrap
+token, and it has an expiry.
 
 <figure class="lesson-diagram">
 <img src="/diagrams/kubeadm-bootstrap-join.svg" alt="kubeadm-bootstrap join diagram" loading="lazy">

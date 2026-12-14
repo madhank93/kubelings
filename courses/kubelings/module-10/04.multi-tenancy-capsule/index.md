@@ -19,6 +19,8 @@ tasks:
     timeout_seconds: 300
     run: |
       set -euo pipefail
+      # helm reads kubeconfig itself; k3s keeps it outside root's home.
+      [ -n "${KUBECONFIG:-}" ] || [ -s "${HOME:-/root}/.kube/config" ] || export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
       # Pinned helm binary (Capsule ships no static manifests — chart only;
       # helm state here is init-owned plumbing, not learner-facing).
       HELM_VERSION=v3.16.4

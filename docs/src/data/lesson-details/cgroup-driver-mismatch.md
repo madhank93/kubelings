@@ -1,6 +1,6 @@
-> **☁ iximiuz Labs only.** This is a node-config fault in the kubelet and
-> containerd's own config files, fixed with `systemctl` on the host. Real node,
-> root, systemd — outside the kubectl sandbox.
+> **Root on the node.** This is a node-config fault in the kubelet's and
+> containerd's own config files, fixed with `systemctl` on the host. The lab
+> terminal runs as `learner`; `su -` (password `kubelings`) gives you root.
 
 ## One cgroup hierarchy, two things trying to own it
 
@@ -30,48 +30,73 @@ the drivers agree; you have to look.
 
 ## Where each side is configured
 
-- **kubelet**: `cgroupDriver:` in `/var/lib/kubelet/config.yaml`. kubeadm sets
-  this to `systemd`.
-- **containerd**: `SystemdCgroup` under the runc runtime options in
-  `/etc/containerd/config.toml`. `SystemdCgroup = true` means systemd.
-  `containerd config dump | grep -i SystemdCgroup` shows the effective value.
+- **kubelet**: `cgroupDriver:` in its config file (`/var/lib/kubelet/config.yaml`
+  on kubeadm) or the `--cgroup-driver` flag. On k3s the flag comes from
+  `kubelet-arg` in `/etc/rancher/k3s/config.yaml` or a drop-in under
+  `/etc/rancher/k3s/config.yaml.d/`.
+- **containerd**: `SystemdCgroup` under the runc runtime options in its
+  `config.toml`. `SystemdCgroup = true` means systemd. On k3s that file is
+  rendered at every start into `/var/lib/rancher/k3s/agent/etc/containerd/`,
+  from `config.toml.tmpl` if an operator put one there. `crictl info | grep -i
+  SystemdCgroup` shows the effective value.
 
 The rule is simply: **both say systemd, or both say cgroupfs.** On a systemd
 host you want both `systemd`. The mismatch usually appears exactly the way this
 lesson stages it — someone changed one side (a containerd upgrade that reset
 the config, a hand-edit to "fix" something) and forgot the other.
 
+## Who wins when they disagree
+
+Older kubelets simply used their own setting, so a mismatch meant two
+conventions writing one tree. Recent kubelets — this lab's v1.37 included —
+ask the runtime over the CRI which driver it uses and follow it; their own
+`cgroupDriver` is only a fallback for runtimes that can't answer. The kubelet
+says so at startup:
+
+```
+"Using cgroup driver setting received from the CRI runtime" cgroupDriver="cgroupfs"
+```
+
+So on a modern node the *runtime's* setting decides. A containerd left on
+`cgroupfs` quietly takes the kubelet with it: pod cgroups land under
+`/sys/fs/cgroup/kubepods/` instead of systemd's `kubepods.slice`, and systemd
+is no longer the only manager of the tree — while the kubelet's config still
+reads `systemd`.
+
 ## Detecting it
 
 You can't rely on a symptom here — the node may be `Ready` and pods may run.
-The reliable detection is to read the two values and compare them directly:
+The reliable detection is to read both values and what the kubelet actually
+chose:
 
 ```sh
-grep cgroupDriver /var/lib/kubelet/config.yaml         # kubelet's driver
-containerd config dump | grep -i SystemdCgroup         # containerd's driver (true = systemd)
+grep -rn cgroup-driver /etc/rancher/k3s/                   # kubelet's setting
+crictl info | grep -i SystemdCgroup                        # containerd's (true = systemd)
+journalctl -u k3s --no-pager | grep 'cgroup driver setting' | tail -1   # what the kubelet used
 ```
 
-If they disagree, that's the whole bug — no log will hand it to you. Align them
-to `systemd` and restart the component you changed (kubelet, containerd, or
-both). `journalctl -u kubelet` may be quiet throughout; that silence is the
-lesson — the mismatch doesn't announce itself.
+If they disagree, that's the whole bug — no error will hand it to you. Align
+them to `systemd` and restart. On kubeadm that's the component you changed
+(kubelet, containerd, or both); on k3s both live in the `k3s` service.
 
 ## Your turn
 
-`init` set **node-02**'s kubelet to `cgroupDriver: cgroupfs` while containerd
-stays on systemd. The two disagree.
+`init` set this node's kubelet to `cgroup-driver=systemd` while a containerd
+template moved runc to `SystemdCgroup = false`. The two disagree, and the node
+still reads `Ready`.
 
 Fix it:
 
-1. On **node-02**, confirm the mismatch — `grep cgroupDriver
-   /var/lib/kubelet/config.yaml` vs `containerd config dump | grep -i
-   SystemdCgroup`.
-2. Align **both to systemd** (the correct driver on this systemd host), and
-   restart whatever you changed.
-3. Confirm node-02 is `Ready`.
+1. Get root (`su -`) and confirm the mismatch — the kubelet's flag vs
+   `crictl info | grep -i SystemdCgroup` — and read which driver the kubelet
+   actually used.
+2. Align **both to systemd** (the correct driver on this systemd host) and
+   `systemctl restart k3s`.
+3. Confirm the node is `Ready`.
 
-The check requires the kubelet's `cgroupDriver: systemd`, containerd's
-`SystemdCgroup = true`, and node-02 back to `Ready`.
+The check requires no kubelet `cgroupfs` setting, containerd's effective
+`SystemdCgroup = true`, and the node `Ready`. (Rebooting the lab also clears
+the change.)
 
 <figure class="lesson-diagram">
 <img src="/diagrams/cgroup-driver-mismatch-driver.svg" alt="cgroup-driver-mismatch driver diagram" loading="lazy">

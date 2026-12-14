@@ -1,8 +1,8 @@
-# The API server is itself a static pod: a bad flag in its manifest takes the
-# API down, so the only way back in is the runtime beneath it.
-man:  "manifest flag"
-api:  "API server crashloops"
-cri:  "crictl logs"
+# On k3s the API server runs inside the k3s process: a bad flag in the server
+# config takes the API down, so the only way back in is the host beneath it.
+man:  "config flag"
+api:  "k3s crashloops"
+cri:  "journalctl -u k3s"
 
-man -> api: "kubelet restarts it"
+man -> api: "systemd restarts it"
 api -> cri: "kubectl is dead"

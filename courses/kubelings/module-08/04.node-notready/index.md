@@ -20,12 +20,13 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
-      # Clear a previous run's node state before the namespace delete: the
-      # NoExecute taint keeps metrics-server down, which blocks namespace deletion.
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
       for n in $(kubectl get nodes -o name); do
-        kubectl uncordon "${n#node/}" >/dev/null 2>&1 || true
-        kubectl label "${n#node/}" kubelings/rack- >/dev/null 2>&1 || true
-        kubectl taint node "${n#node/}" kubelings/maintenance:NoExecute- >/dev/null 2>&1 || true
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
       done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null

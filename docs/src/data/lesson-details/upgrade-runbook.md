@@ -62,6 +62,15 @@ maintenance, and the taint/cordon leftovers lesson (8.4) is literally "someone
 ran this runbook and skipped the last step." Watch workloads reschedule
 (M5's spreading rules decide where) before draining the next node.
 
+**On k3s** (this course's lab) the same order holds with fewer moving parts:
+the whole control plane — and etcd, if embedded — is the one `k3s` binary.
+Upgrading a server is: snapshot (`k3s etcd-snapshot save`), replace the
+binary with the target version (the install script with
+`INSTALL_K3S_VERSION`, or the system-upgrade-controller's `Plan` objects
+across a fleet), `systemctl restart k3s` — servers first, one at a time, then
+agents, each drained and uncordoned exactly as above. Same skew rules, same
+one-minor-at-a-time path.
+
 ## What breaks anyway (the pre-flight checklist)
 
 Every item below is a real incident class — most from this course:

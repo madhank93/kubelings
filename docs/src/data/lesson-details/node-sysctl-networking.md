@@ -1,6 +1,6 @@
-> **☁ iximiuz Labs only.** Loading kernel modules and writing sysctls is host,
-> root, kernel work — there's nothing to `modprobe` inside the kubectl sandbox.
-> You get a real node whose networking you can break at the kernel and repair.
+> **Root on the node.** Writing sysctls is host, root, kernel work — there's
+> nothing to tune inside the kubectl sandbox. The lab terminal runs as
+> `learner`; `su -` (password `kubelings`) gives you root.
 
 ## Below the CNI: the kernel has to cooperate
 
@@ -60,26 +60,29 @@ second gotcha — the sysctl key **only exists once `br_netfilter` is present**,
 the module must be there *before* the sysctl is applied, which is exactly why
 both the modules-load.d and sysctl.d files are needed.
 
-(Some kernels — including this playground's — compile `br_netfilter` *into* the
-kernel rather than as a loadable module. Then `modprobe br_netfilter` is a
-harmless no-op, `lsmod` won't list it, and the sysctl key is always available.
-You still write the `modules-load.d` entry: it's what makes the setup correct on
-the many hosts where `br_netfilter` *is* a module, and it costs nothing where it
-isn't.)
+(Some kernels — including this lab's — compile `br_netfilter` *into* the
+kernel rather than as a loadable module. Then the sysctl key is always there,
+and there's no module to load: this VM doesn't even ship `modprobe`, `lsmod`
+or a module tree. On the many hosts where `br_netfilter` *is* a module, the
+`modules-load.d` entry is the part you must not skip.)
+
+On k3s there's one more twist: k3s itself turns both knobs on each time it
+starts. That hides the problem until something changes them while it runs —
+and a kubeadm node has nothing doing it for you at all. Persist them anyway.
 
 ## Your turn
 
-`init` turned off **node-02**'s pod-networking kernel prerequisites — `ip_forward`
-and `bridge-nf-call-iptables` are 0, `br_netfilter` may be unloaded, and the
-config files that would restore them at boot are disabled.
+`init` turned off this node's pod-networking kernel prerequisites —
+`ip_forward` and `bridge-nf-call-iptables` are 0, and any sysctl config that
+would restore them at boot is disabled. Pods can no longer reach anything off
+the node.
 
 Restore them properly:
 
-1. On **node-02**, confirm the state — `lsmod | grep br_netfilter`, `sysctl
-   net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables`.
-2. Load the module and set both sysctls to 1 **at runtime**.
-3. **Persist** all three under `/etc/modules-load.d/` and `/etc/sysctl.d/` so a
-   reboot doesn't undo your work.
+1. Get root (`su -`) and confirm the state — `sysctl net.ipv4.ip_forward
+   net.bridge.bridge-nf-call-iptables`.
+2. Set both sysctls to 1 **at runtime**.
+3. **Persist** both under `/etc/sysctl.d/` so a reboot doesn't undo your work.
 
 The check verifies the live values *and* that they're persisted — a runtime-only
 fix won't pass, because it wouldn't survive a reboot.

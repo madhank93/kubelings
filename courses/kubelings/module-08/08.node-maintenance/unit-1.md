@@ -7,7 +7,7 @@ name: node-maintenance-unit
 
 ## The situation
 
-A kernel patch is due on one worker. Which one:
+A kernel patch is due on a node. Which one:
 
 ```sh
 kubectl -n kubelings get configmap maintenance-target -o jsonpath='{.data.node}'
@@ -19,6 +19,13 @@ The target runs two tenants: the `node-agent` DaemonSet pod and the
 (`pdb-blocks-drain`) a drain *hanging* was the problem to fix. This time
 the drain is the job — done in the right order, with eyes open at each
 refusal.
+
+This lab is a **single-node** cluster, which makes the stakes plain: the
+node you're draining is the only place any pod can run. Every evicted pod —
+`orders-batch`, and CoreDNS and the other system pods with it — sits
+`Pending` until you uncordon. On a real fleet the same evictions land on the
+other nodes; here they wait, and that waiting is exactly what maintenance
+without spare capacity looks like.
 
 <!-- d2:sequence -->
 ```text
@@ -80,8 +87,12 @@ NODE=$(kubectl -n kubelings get cm maintenance-target -o jsonpath='{.data.node}'
 
    ```sh
    kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data
-   kubectl -n kubelings get pods -o wide    # orders-batch reborn elsewhere
+   kubectl -n kubelings get pods -o wide    # orders-batch replacement: Pending
    ```
+
+   The replacement `orders-batch` pod is a *new* pod (new name, new UID)
+   with nowhere to go: the only node is cordoned. On a multi-node cluster it
+   would already be Running on another node.
 
 3. **Maintain** — the pretend patch. In this drill: label the node as the
    maintenance record:
@@ -94,15 +105,21 @@ NODE=$(kubectl -n kubelings get cm maintenance-target -o jsonpath='{.data.node}'
 
    ```sh
    kubectl uncordon $NODE
+   kubectl -n kubelings get pods -o wide    # the replacement schedules now
    ```
 
 <details>
 <summary>Hint</summary>
 
-`orders-batch` won't move back after uncordon — evicted pods are
-*replaced*, not remembered; the replacement stays where the scheduler put
-it. That asymmetry is normal. Rebalancing (if you cared) is a
-`rollout restart` away — or a descheduler's job in real fleets.
+Evicted pods are *replaced*, not remembered: the `orders-batch` that runs
+after uncordon is a different pod from the one you drained, and its
+`emptyDir` scratch data is gone. On a multi-node fleet the replacement stays
+wherever the scheduler put it during the drain, and doesn't move back after
+uncordon — rebalancing is a `rollout restart` away, or a descheduler's job.
+
+The check wants the original pod gone, a replacement Running, the
+`node-agent` DaemonSet pod still Running on the node, the node uncordoned,
+and the label.
 
 </details>
 
@@ -152,6 +169,9 @@ deletes — that's why a PDB can stall it and why it's the polite tool.
   no pod gets scheduled onto a node that's about to go down mid-incident.
 - Evicted pods don't come home after uncordon; expect the post-maintenance
   imbalance and let it be (or restart rollouts deliberately).
+- Draining needs somewhere to drain *to*. On this one-node lab the drain was
+  an outage for everything but the DaemonSet; real fleets keep N+1 capacity
+  so a node's pods fit on the rest.
 - This exact cycle, node by node, is the inner loop of the cluster upgrade
   runbook (M8.7) — there it's automated by kubeadm/managed pools, but the
   refusals and flags are the same ones.

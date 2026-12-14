@@ -5,10 +5,10 @@ name: kubelet-down-unit
 ---
 
 
-> **☁ iximiuz Labs only.** This fault lives in a systemd drop-in on the node —
-> below the API, outside this course's kubectl-only sandbox. You get a real,
-> disposable worker with root and systemd, and you'll diagnose the kubelet the
-> way you would on a pager: `systemctl`, `journalctl`, fix, restart.
+> **Root on the node.** This fault lives in the node's config files — below
+> the API, outside what `kubectl` can see. You'll diagnose the kubelet the way
+> you would on a pager: `systemctl`, `journalctl`, fix, restart. The lab
+> terminal runs as `learner`; `su -` (password `kubelings`) gives you root.
 
 ## The one process the control plane can't restart for you
 
@@ -57,22 +57,37 @@ place to add a kubelet flag, and so it's exactly where a well-meaning "just add
 one flag" change becomes a node outage: one bad flag there and the kubelet
 won't parse its own command line.
 
+## The same failure on k3s
+
+This lab runs **k3s**, which doesn't ship a separate `kubelet` unit. The
+kubelet runs *inside* the `k3s` process, so its log is `journalctl -u k3s`
+and its extra flags come from the k3s config — `kubelet-arg` in
+`/etc/rancher/k3s/config.yaml`, or `kubelet-arg+` (append, don't replace) in
+a drop-in under `/etc/rancher/k3s/config.yaml.d/`. Same sanctioned place for
+"just one flag", same way to take a node out.
+
+One difference matters for what you'll see. When the kubelet exits, k3s exits
+with it. On a k3s worker that only takes the node NotReady; on this lab's
+single node it's also the server, so the API goes down too and `kubectl`
+answers `connection refused`. The containers keep running either way — only
+their supervisor is gone.
+
 ## Your turn
 
-`init` planted the classic version of this outage on **node-01**: a drop-in
-that injects a kubelet flag the binary doesn't understand, and the kubelet is
-stopped. On `cplane-01` you'll see node-01 sliding to `NotReady`.
+`init` planted the classic version of this outage: a config drop-in that hands
+the kubelet a flag the binary doesn't understand. k3s now dies at startup and
+systemd keeps restarting it.
 
 Bring it back:
 
-1. On **node-01**, find out why the kubelet won't start — `systemctl status
-   kubelet`, then `journalctl -u kubelet`. Read the error, don't guess.
-2. Remove the bad configuration, reload systemd, and start the kubelet.
-3. Confirm node-01 reports `Ready` again.
+1. Get root (`su -`) and find out why the kubelet won't start — `systemctl
+   status k3s`, then `journalctl -u k3s`. Read the error, don't guess.
+2. Find the bad flag under `/etc/rancher/k3s/`, remove it, and restart k3s.
+3. Confirm the node reports `Ready` again.
 
-The check verifies the *cause* is gone, not just the symptom: the bad drop-in
-must be removed (not merely overridden), the kubelet running, and node-01
-Ready.
+The check verifies the *cause* is gone, not just the symptom: the bad flag
+must be removed from the config, k3s running, and the node Ready. (Rebooting
+the lab also clears the break, so a lab left broken still comes back.)
 
 <!-- d2:agent -->
 ```text
@@ -97,23 +112,25 @@ Ready.
 <details>
 <summary>Hint</summary>
 
-`journalctl -u kubelet -n 40 --no-pager` prints the startup error verbatim —
-it will name a flag it doesn't recognize. That flag isn't in the kubelet's own
-`--config`; it's being handed to the process as an extra command-line arg.
+`journalctl -u k3s -n 200 --no-pager | grep -i 'kubelet'` prints the startup
+error verbatim — it will name a flag it doesn't recognize. That flag isn't in
+the kubelet's own config file; it's being handed to the process as an extra
+command-line arg, and on k3s those come from the server config.
 
 See what's feeding the command line:
 
 ```sh
-systemctl cat kubelet          # shows ExecStart and its EnvironmentFile= sources
-grep KUBELET_EXTRA_ARGS /etc/default/kubelet
+systemctl cat k3s                         # ExecStart flags
+grep -rn 'kubelet-arg' /etc/rancher/k3s/  # config file + drop-ins
 ```
 
-`KUBELET_EXTRA_ARGS` in `/etc/default/kubelet` carries the bad flag. Clear it
-(remove the flag, leaving `KUBELET_EXTRA_ARGS=`) and `systemctl restart
-kubelet` — restart re-reads the environment file.
+A drop-in under `/etc/rancher/k3s/config.yaml.d/` carries the bad flag and
+nothing else, so delete it (or delete the flag *and* its now-empty
+`kubelet-arg+:` key). Then `systemctl restart k3s` — k3s does not watch its
+config.
 
-Give the kubelet a few seconds after it starts to re-register and post its
-`Ready` status before you re-check the node.
+Give the kubelet a few seconds after k3s starts to post its `Ready` status
+before you re-check the node.
 
 </details>
 
@@ -133,26 +150,28 @@ Solve the task above — this check turns green once verification passes.
 <summary>Solution</summary>
 
 ```sh
-# 1 · on node-01, read WHY it won't start — the journal names the flag
-systemctl status kubelet
-journalctl -u kubelet -n 40 --no-pager      # "unknown flag: --kubelings-nonexistent-flag"
+su -                                        # password: kubelings
 
-# 2 · find where the flag comes from — the extra-args env file
-systemctl cat kubelet                       # ExecStart sources EnvironmentFile=/etc/default/kubelet
-grep KUBELET_EXTRA_ARGS /etc/default/kubelet
+# 1 · read WHY it won't start — the journal names the flag
+systemctl status k3s                        # activating (auto-restart) = crash loop
+journalctl -u k3s -n 200 --no-pager | grep -m1 'unknown flag'
+#   -> failed to parse kubelet flag: unknown flag: --kubelings-nonexistent-flag
 
-# 3 · clear the bad flag and restart (restart re-reads the env file)
-sed -i 's|^KUBELET_EXTRA_ARGS=.*|KUBELET_EXTRA_ARGS=|' /etc/default/kubelet
-systemctl restart kubelet
+# 2 · find where the flag comes from — the k3s config drop-ins
+grep -rn 'kubelings-nonexistent-flag' /etc/rancher/k3s/
+
+# 3 · remove it (the drop-in holds nothing else) and restart
+rm /etc/rancher/k3s/config.yaml.d/40-kubelet-extra-args.yaml
+systemctl restart k3s
 
 # 4 · confirm it's healthy and the node is back
-systemctl is-active kubelet
-kubectl --kubeconfig=/etc/kubernetes/kubelet.conf get node node-01
+systemctl is-active k3s
+kubectl get nodes
 ```
 
-`KUBELET_EXTRA_ARGS` is where kubeadm expects operator-added flags, which is why
-one typo there takes the node down — and why the fix is to empty it, not to
-touch the unit file.
+`kubelet-arg` is where k3s expects operator-added kubelet flags — the
+counterpart of kubeadm's `KUBELET_EXTRA_ARGS` — which is why one typo there
+takes the node down, and why the fix is in the config, not the unit file.
 
 </details>
 
@@ -161,16 +180,18 @@ touch the unit file.
 The kubelet is the seam between the cluster and the host, and it fails on the
 host's terms — a bad flag, an unreadable cert, a runtime socket that isn't
 there. The tell is always the same: `NotReady` in `kubectl`, the reason in
-`journalctl -u kubelet`.
+the kubelet's service journal — `journalctl -u kubelet` on kubeadm,
+`journalctl -u k3s` on k3s.
 
 Three things to carry out of this drill:
 
 - **NotReady is a symptom with one source of truth.** The API server can only
-  report that a node went quiet. Every diagnosis starts with `systemctl status
-  kubelet` and `journalctl -u kubelet` on the node itself.
+  report that a node went quiet. Every diagnosis starts with `systemctl status`
+  and `journalctl` for the kubelet's service on the node itself.
 - **Startup failures are config failures.** A kubelet that won't stay up is
   almost never "broken software" — it's a flag, a `--config` file, a cert path,
   or a CRI endpoint it can't use. The journal line before the exit names it.
 - **Know where the flags come from.** kubeadm sources `KUBELET_EXTRA_ARGS` from
-  `/etc/default/kubelet` into the `ExecStart`. A restart re-reads it; a bad flag
-  there crash-loops the kubelet until you clear it.
+  `/etc/default/kubelet` into the `ExecStart`; k3s reads `kubelet-arg` from
+  `/etc/rancher/k3s/`. A restart re-reads them; a bad flag there crash-loops
+  the kubelet until you clear it.

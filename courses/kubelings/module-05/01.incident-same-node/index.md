@@ -20,13 +20,20 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
+      done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
       kubectl -n "$NS" wait --for=create serviceaccount/default --timeout=30s >/dev/null
-      # Pin all replicas to one worker — recreating Moonlight's pre-incident state.
-      TARGET=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' \
-        | grep -v control-plane | head -1)
+      # Pin all replicas to one node — recreating Moonlight's pre-incident state.
+      TARGET=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
       kubectl apply -n "$NS" -f - <<YAML
       apiVersion: apps/v1
       kind: Deployment
@@ -62,10 +69,19 @@ tasks:
       if [ -z "$desired" ] || [ "${avail:-0}" -lt "$desired" ]; then
         echo "not yet: website not fully Available (${avail:-0}/${desired:-?})"; exit 1
       fi
+      pin=$(kubectl -n "$NS" get deploy website -o jsonpath='{.spec.template.spec.nodeSelector}' 2>/dev/null)
+      if [ -n "$pin" ]; then
+        echo "not yet: website still carries a nodeSelector pin ($pin) — remove it"; exit 1
+      fi
+      tsc=$(kubectl -n "$NS" get deploy website -o jsonpath='{.spec.template.spec.topologySpreadConstraints[*].topologyKey}' 2>/dev/null)
+      anti=$(kubectl -n "$NS" get deploy website -o jsonpath='{.spec.template.spec.affinity.podAntiAffinity}' 2>/dev/null)
+      case " $tsc $anti " in
+        *kubernetes.io/hostname*) ;;
+        *) echo "not yet: no spreading declared — add a topologySpreadConstraint (or podAntiAffinity) on kubernetes.io/hostname"; exit 1;;
+      esac
       nodes=$(kubectl -n "$NS" get pods -l app=website \
         -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' 2>/dev/null | sort -u | grep -c . || true)
-      if [ "${nodes:-0}" -lt 2 ]; then
-        echo "not yet: all website pods are on ${nodes:-0} node(s) — one host failure still kills everything"; exit 1
-      fi
-      echo "PASS — replicas spread across $nodes nodes. Redundancy now means what everyone assumed it meant."
+      echo "PASS — pin gone, spreading declared, fully Available ($desired replicas on $nodes node(s))."
+      echo "       On this one-node lab they still share a host; on a real cluster the same"
+      echo "       spec spreads them, and one host failure no longer kills everything."
 ---

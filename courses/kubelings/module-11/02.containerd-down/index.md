@@ -2,10 +2,10 @@
 kind: lesson
 title: 'containerd down: the CRI is gone and nothing will schedule'
 description: |
-  The container runtime on a worker won't start, so the kubelet has no CRI to
+  The node's container runtime won't start, so the kubelet has no CRI to
   drive — pods stay Pending or dead and crictl can't connect. You'll diagnose
-  from the runtime side (crictl, systemctl, journalctl), clear the broken
-  containerd config, and watch the node accept workloads again.
+  from the runtime side (crictl, systemctl, the runtime's own log), clear the
+  broken containerd config, and watch the node accept workloads again.
 name: containerd-down
 slug: containerd-down
 createdAt: "2026-07-23"
@@ -14,79 +14,74 @@ playground:
 tasks:
   init_scenario:
     init: true
-    machine: node-01
+    machine: cplane-01
     user: root
     timeout_seconds: 180
     run: |
       set -euo pipefail
-      DROPIN=/etc/systemd/system/containerd.service.d/99-kubelings-broken.conf
+      T=/var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl
 
-      # Break containerd the way a bad config change does: override ExecStart to
-      # point at a config file that doesn't exist. containerd exits immediately,
-      # the CRI socket disappears, and the kubelet loses its runtime.
-      mkdir -p "$(dirname "$DROPIN")"
-      cat >"$DROPIN" <<'EOF'
-      [Service]
-      ExecStart=
-      ExecStart=/usr/bin/containerd --config /etc/containerd/kubelings-nonexistent.toml
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
+
+      # tmpfiles runs before k3s at boot, so a reboot clears the break and a lab
+      # left broken still comes back with a working runtime.
+      echo "r $T" >/etc/tmpfiles.d/kubelings-containerd-down.conf
+
+      # Break containerd the way a bad config change does: a template override
+      # that renders invalid TOML. k3s writes config.toml from it at startup,
+      # containerd exits on the parse error, and k3s exits with it.
+      cat >"$T" <<'EOF'
+      {{ template "base" . }}
+
+      # Registry mirror directory, rolled out with change ticket OPS-5188.
+      [plugins.'io.containerd.cri.v1.images'.registry
+        config_path = "/var/lib/rancher/k3s/agent/etc/containerd/certs.d"
       EOF
+      systemctl restart k3s >/dev/null 2>&1 || true
 
-      systemctl daemon-reload
-      systemctl restart containerd >/dev/null 2>&1 || true
-
-      echo "containerd on node-01 is down: no CRI socket, kubelet can't run pods."
+      echo "containerd on this node is down: no CRI socket, the kubelet can't run pods."
+      echo "On k3s the runtime is a child of the k3s service, so kubectl is down too."
       echo
-      echo "Diagnose from the runtime side, on node-01:"
+      echo "Get root on the node and diagnose from the runtime side:"
+      echo "    su -                      # password: kubelings"
       echo "    crictl ps                 # connection refused — the socket is gone"
-      echo "    systemctl status containerd"
-      echo "    journalctl -u containerd -n 40 --no-pager"
+      echo "    systemctl status k3s"
+      echo "    journalctl -u k3s -n 200 --no-pager | grep -i containerd"
       echo
-      echo "Fix the runtime, restart it, and confirm node-01 can schedule again."
+      echo "Fix the runtime config, restart k3s, and confirm the node can schedule again."
   verify_done:
     needs:
       - init_scenario
-    machine: node-01
+    machine: cplane-01
     user: root
+    timeout_seconds: 120
     run: |
-      DROPIN=/etc/systemd/system/containerd.service.d/99-kubelings-broken.conf
-      CONF=/etc/kubernetes/kubelet.conf
-
-      if [ -f "$DROPIN" ]; then
-        echo "not yet: the broken containerd drop-in is still on disk —"
-        echo "         $DROPIN"
-        echo "         'systemctl cat containerd' shows the bad ExecStart it adds."
-        echo "         Remove it, 'systemctl daemon-reload', restart containerd."
-        exit 1
-      fi
-
-      if ! systemctl is-active --quiet containerd; then
-        echo "not yet: containerd on node-01 isn't running."
-        echo "         systemctl status containerd ; journalctl -u containerd -n40 --no-pager"
+      if ! systemctl is-active -q k3s; then
+        echo "not yet: k3s (and the containerd it runs) isn't running."
+        echo "         journalctl -u k3s -n 50 --no-pager | grep -i containerd"
+        echo "         tail /var/lib/rancher/k3s/agent/containerd/containerd.log"
         exit 1
       fi
 
       # A live CRI must answer crictl — this is what the kubelet also depends on.
-      if ! crictl version >/dev/null 2>&1; then
-        echo "not yet: containerd is 'active' but crictl can't talk to the CRI socket."
+      if ! k3s crictl version >/dev/null 2>&1; then
+        echo "not yet: k3s is 'active' but crictl can't talk to the CRI socket."
         echo "         crictl version   # inspect the endpoint error"
+        echo "         tail /var/lib/rancher/k3s/agent/containerd/containerd.log"
         exit 1
       fi
 
-      if [ ! -s "$CONF" ]; then
-        echo "not yet: no $CONF on node-01 — this node isn't a cluster member."
-        exit 1
-      fi
-
-      # With the CRI back, the kubelet reconnects and node-01 returns to Ready.
-      ready="$(kubectl --kubeconfig="$CONF" get node node-01 \
-        -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null || true)"
+      # With the CRI back, the kubelet reconnects and the node returns to Ready.
+      ready="$(kubectl --request-timeout=5s get nodes \
+        -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
       if [ "$ready" != "True" ]; then
-        echo "not yet: containerd is up but node-01 is Ready=$ready — give the"
-        echo "         kubelet a few seconds to reconnect to the CRI, then re-check."
+        echo "not yet: containerd is up but the node is Ready=${ready:-unknown} — give"
+        echo "         the kubelet a few seconds to reconnect to the CRI, then re-check."
         exit 1
       fi
 
-      echo "PASS — containerd is running, crictl talks to it, and node-01 is Ready."
+      echo "PASS — containerd is running, crictl talks to it, and the node is Ready."
       echo
-      crictl version | head -2 2>/dev/null || true
+      k3s crictl version 2>/dev/null | head -4 || true
 ---

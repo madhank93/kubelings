@@ -32,7 +32,7 @@ Unpack the deadlock:
 
 - The shared PVC is **ReadWriteOnce** — mountable read-write by **one node** at
   a time (not one pod — one *node*; two pods on the same node can share it).
-- This cluster's `standard` class is node-local storage: once bound, the volume
+- This cluster's default StorageClass is node-local storage: once bound, the volume
   physically lives on the node where the first pod landed.
 - Anti-affinity *requires* pod 2 on a **different** node… where the volume can
   never be.
@@ -84,11 +84,14 @@ kubectl -n kubelings get pods -l app=wiki -o wide
 <summary>Hint</summary>
 
 Smallest honest fix — remove the anti-affinity so the scheduler may co-locate
-with the volume (volume topology then pulls pod 2 to the same node):
+with the volume (volume topology then pulls pod 2 to the same node). Switch the
+rollout to `Recreate` too: the running old pod still carries the anti-affinity
+and would block every new pod from the volume's node.
 
 ```sh
 kubectl -n kubelings patch deploy wiki --type=json -p '[
-  {"op":"remove","path":"/spec/template/spec/affinity"}
+  {"op":"remove","path":"/spec/template/spec/affinity"},
+  {"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}
 ]'
 ```
 
@@ -130,7 +133,8 @@ StorageClasses are RWO block storage.
 
 ```sh
 kubectl -n kubelings patch deploy wiki --type=json -p '[
-  {"op":"remove","path":"/spec/template/spec/affinity"}
+  {"op":"remove","path":"/spec/template/spec/affinity"},
+  {"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}
 ]'
 kubectl -n kubelings rollout status deploy/wiki
 ```

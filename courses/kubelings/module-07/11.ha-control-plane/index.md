@@ -3,10 +3,10 @@ kind: lesson
 title: 'HA control plane: three of everything'
 description: |
   What it takes for the control plane to survive losing a node: stacked vs
-  external etcd, the --control-plane-endpoint decision, joining more
-  control-plane nodes, who load-balances the apiserver, and how the singleton
-  controllers pick a leader. Then run the leader-election half for real — kill
-  the scheduler's Lease holder and prove a new identity acquires it.
+  external etcd, the fixed registration address, joining more server nodes,
+  who load-balances the apiserver, and how the singleton controllers pick a
+  leader. Then run the leader-election half for real — kill the scheduler's
+  Lease holder and prove a new identity acquires it.
 name: ha-control-plane
 slug: ha-control-plane
 createdAt: "2026-07-13"
@@ -17,14 +17,37 @@ tasks:
     init: true
     machine: cplane-01
     user: root
-    timeout_seconds: 120
+    timeout_seconds: 240
     run: |
       set -euo pipefail
-      BASE=/etc/kubernetes/kubelings-ha-baseline
-      export KUBECONFIG=/etc/kubernetes/admin.conf
+      BASE=/root/kubelings-ha-baseline
+      # k3s starts on SQLite (through kine); cluster-init migrates the data into
+      # embedded etcd on the next start. One-way, and kept for later lessons.
+      # k3s only turns on leader election with an HA-capable datastore.
+      if [ ! -d /var/lib/rancher/k3s/server/db/etcd ]; then
+        mkdir -p /etc/rancher/k3s/config.yaml.d
+        echo 'cluster-init: true' >/etc/rancher/k3s/config.yaml.d/10-embedded-etcd.yaml
+        systemctl restart k3s
+      fi
+      # etcdctl isn't shipped with k3s: install a pinned, checksummed release once.
+      if ! command -v etcdctl >/dev/null; then
+        V=v3.7.4 T=$(mktemp -d)
+        curl -fsSL -o "$T/e.tgz" "https://github.com/etcd-io/etcd/releases/download/$V/etcd-$V-linux-amd64.tar.gz"
+        echo "a0d47d07d081c12611fe69dc81a16ae8dd758401c0fe3a83d508823a1dac558e  $T/e.tgz" | sha256sum -c - >/dev/null
+        tar -xzf "$T/e.tgz" -C "$T" --strip-components=1 "etcd-$V-linux-amd64/etcdctl" "etcd-$V-linux-amd64/etcdutl"
+        install -m 755 "$T/etcdctl" "$T/etcdutl" /usr/local/bin/
+        rm -rf "$T"
+      fi
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
 
-      holder="$(kubectl -n kube-system get lease kube-scheduler \
-        -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)"
+      holder=""
+      for _ in $(seq 60); do
+        holder="$(kubectl -n kube-system get lease kube-scheduler \
+          -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)"
+        [ -n "$holder" ] && break
+        sleep 2
+      done
       if [ -z "$holder" ]; then
         echo "could not read the kube-scheduler Lease — is the control plane up?"
         exit 1
@@ -44,6 +67,7 @@ tasks:
       echo "current scheduler leader and a NEW identity has to acquire the Lease"
       echo "before scheduling resumes. Make that happen."
       echo
+      echo "Root on this node: su -   (password: kubelings)"
       echo "(baseline in $BASE — don't edit it, the check reads it)"
   verify_done:
     needs:
@@ -51,8 +75,7 @@ tasks:
     machine: cplane-01
     user: root
     run: |
-      BASE=/etc/kubernetes/kubelings-ha-baseline
-      export KUBECONFIG=/etc/kubernetes/admin.conf
+      BASE=/root/kubelings-ha-baseline
 
       if [ ! -s "$BASE" ]; then
         echo "not yet: baseline file $BASE is missing — re-run init for this lesson."
@@ -67,20 +90,17 @@ tasks:
       if [ -z "$now_holder" ]; then
         echo "not yet: the kube-scheduler Lease has no holder right now."
         echo "         The old leader is gone but nothing has acquired it yet —"
-        echo "         give the kubelet a few seconds to restart the static pod."
+        echo "         give k3s a few seconds to finish starting."
         exit 1
       fi
 
       if [ "$now_holder" = "${SCHED_HOLDER:-}" ]; then
         echo "not yet: the kube-scheduler Lease is still held by the same identity:"
         echo "           $now_holder"
-        echo "         That process is still alive. Note: 'kubectl delete pod"
-        echo "         kube-scheduler-cplane-01' does NOT restart it — that only"
-        echo "         deletes the API mirror; the kubelet re-creates it pointing"
-        echo "         at the same running container. You have to restart the"
-        echo "         container, e.g. bounce its static-pod manifest:"
-        echo "           mv /etc/kubernetes/manifests/kube-scheduler.yaml /tmp/ && sleep 8 \\"
-        echo "             && mv /tmp/kube-scheduler.yaml /etc/kubernetes/manifests/"
+        echo "         That process is still alive. On k3s the scheduler runs inside"
+        echo "         the k3s process — there is no scheduler pod to delete. Restart"
+        echo "         the process that holds the Lease, as root:"
+        echo "           systemctl restart k3s"
         exit 1
       fi
 
@@ -93,7 +113,7 @@ tasks:
       if [ "$((now_epoch - renew_epoch))" -gt 60 ]; then
         echo "not yet: a new identity holds the Lease ($now_holder) but it hasn't"
         echo "         renewed in over a minute — the new leader may not be healthy."
-        echo "         kubectl -n kube-system get pods | grep kube-scheduler"
+        echo "         systemctl status k3s; journalctl -u k3s -n 50 --no-pager"
         exit 1
       fi
 

@@ -72,8 +72,11 @@ finding you saw (or will see) in kube-bench:
 These live in `/etc/kubernetes/manifests/kube-apiserver.yaml` — a **static
 pod** (M7): the kubelet restarts the API server the moment the file changes,
 which is both how you apply these and how you cause a control-plane outage
-with a typo. Change one flag at a time; on managed clusters, most of this
-section is the provider's job (that's much of what you're paying for).
+with a typo. On k3s (this lab) the API server runs inside the `k3s` process:
+the same flags go under `kube-apiserver-arg` in `/etc/rancher/k3s/config.yaml`
+and take effect on `systemctl restart k3s`. Change one flag at a time; on
+managed clusters, most of this section is the provider's job (that's much of
+what you're paying for).
 
 ## 4 · Image supply chain
 

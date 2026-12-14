@@ -20,6 +20,14 @@ tasks:
     run: |
       set -euo pipefail
       NS=kubelings
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
+      done
       # Start from an empty namespace: setup also runs on a lab that already ran it.
       kubectl delete namespace "$NS" --ignore-not-found --timeout=120s >/dev/null
       kubectl create namespace "$NS"
@@ -77,10 +85,12 @@ tasks:
       YAML
       kubectl -n "$NS" rollout status deploy/orders-batch --timeout=120s
       kubectl -n "$NS" rollout status ds/node-agent --timeout=120s
-      # Record which node drew the short straw — that one gets "maintained".
+      # Record the node and the pods it carries now: the check tells a drained
+      # and replaced orders-batch pod from the original by its UID.
       node=$(kubectl -n "$NS" get pods -l app=orders-batch -o jsonpath='{.items[0].spec.nodeName}')
+      uid=$(kubectl -n "$NS" get pods -l app=orders-batch -o jsonpath='{.items[0].metadata.uid}')
       kubectl -n "$NS" create configmap maintenance-target --from-literal=node="$node" \
-        --dry-run=client -o yaml | kubectl apply -f -
+        --from-literal=orders_uid="$uid" --dry-run=client -o yaml | kubectl apply -f -
       # Clean any leftover state from a previous run.
       kubectl uncordon "$node" >/dev/null 2>&1 || true
       kubectl label node "$node" kubelings.dev/maintenance-done- >/dev/null 2>&1 || true
@@ -95,14 +105,20 @@ tasks:
       if [ -z "$node" ]; then
         echo "not yet: configmap maintenance-target missing — re-run init"; exit 1
       fi
-      podnode=$(kubectl -n "$NS" get pods -l app=orders-batch --field-selector=status.phase=Running -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null)
-      if [ -z "$podnode" ]; then
-        echo "not yet: orders-batch has no Running pod"; exit 1
-      fi
-      if [ "$podnode" = "$node" ]; then
-        echo "not yet: orders-batch still runs on $node — it must be evicted to another node (cordon + drain)"; exit 1
-      fi
+      uid=$(kubectl -n "$NS" get configmap maintenance-target -o jsonpath='{.data.orders_uid}' 2>/dev/null)
       cordoned=$(kubectl get node "$node" -o jsonpath='{.spec.unschedulable}' 2>/dev/null)
+      poduid=$(kubectl -n "$NS" get pods -l app=orders-batch --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.uid}' 2>/dev/null)
+      if [ -z "$poduid" ]; then
+        if [ "$cordoned" = "true" ]; then
+          echo "not yet: orders-batch has no Running pod — expected while $node is cordoned: on a one-node cluster the replacement has nowhere to go. Finish the maintenance and uncordon."
+        else
+          echo "not yet: orders-batch has no Running pod"
+        fi
+        exit 1
+      fi
+      if [ "$poduid" = "$uid" ]; then
+        echo "not yet: orders-batch is still the original pod — it must be evicted from $node (cordon + drain)"; exit 1
+      fi
       if [ "$cordoned" = "true" ]; then
         echo "not yet: $node is still cordoned — maintenance ends with uncordon"; exit 1
       fi
@@ -113,5 +129,5 @@ tasks:
       if [ "$done_label" != "true" ]; then
         echo "not yet: label the node when finished — kubectl label node $node kubelings.dev/maintenance-done=true"; exit 1
       fi
-      echo "PASS — drained past both refusals, workload rehomed, node back in service with a paper trail."
+      echo "PASS — drained past both refusals, workload replaced, node back in service with a paper trail."
 ---

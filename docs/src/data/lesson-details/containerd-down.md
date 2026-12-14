@@ -1,7 +1,7 @@
-> **☁ iximiuz Labs only.** The container runtime is a host service — systemd,
-> a Unix socket, root. You get a real worker where you can stop containerd,
-> watch the CRI vanish, and put it back with `crictl`, `systemctl`, and
-> `journalctl`.
+> **Root on the node.** The container runtime is a host service — a process,
+> a Unix socket, root. You'll watch the CRI vanish and put it back with
+> `crictl`, `systemctl`, and the runtime's own log. The lab terminal runs as
+> `learner`; `su -` (password `kubelings`) gives you root.
 
 ## The layer under the kubelet
 
@@ -44,21 +44,43 @@ there, a bad snapshotter or cgroup setting. The journal prints the parse or
 open error and exits. A runtime that won't stay up is a runtime that couldn't
 read its config.
 
+## The same runtime on k3s
+
+This lab runs **k3s**, which embeds containerd rather than installing it as
+its own service. k3s starts `containerd` as a child process, with its socket
+at `/run/k3s/containerd/containerd.sock` (`crictl` here is already pointed at
+it), and it *generates* containerd's config on every start: it renders
+`/var/lib/rancher/k3s/agent/etc/containerd/config.toml` itself, unless an
+operator supplies a template beside it, `config.toml.tmpl`. That template is
+the sanctioned way to customise the runtime — and so the place a bad change
+lands.
+
+Two consequences:
+
+- containerd's own log isn't in the journal: it goes to
+  `/var/lib/rancher/k3s/agent/containerd/containerd.log`. The journal only
+  says `containerd exited`.
+- When containerd exits, k3s exits with it. On this single-node lab that takes
+  the API server down too, so `kubectl` fails as well — the diagnosis has to
+  happen from the runtime side.
+
 ## Your turn
 
-`init` broke containerd on **node-01** by overriding its `ExecStart` to load a
-config file that doesn't exist. containerd exits on startup, the CRI socket is
-gone, and node-01 can't run pods.
+`init` added a containerd config template that renders invalid TOML.
+containerd exits on startup, the CRI socket is gone, and k3s crash-loops.
 
 Recover it:
 
-1. On **node-01**, confirm the runtime is the problem: `crictl ps` (connection
-   refused), then `systemctl status containerd` and `journalctl -u containerd`.
-2. Find and remove the bad configuration, reload systemd, restart containerd.
-3. Confirm `crictl` talks to the CRI again and node-01 is `Ready`.
+1. Get root (`su -`) and confirm the runtime is the problem: `crictl ps`
+   (connection refused), then `systemctl status k3s` and
+   `journalctl -u k3s | grep -i containerd`.
+2. Read containerd's own log for the error, find which file produced the bad
+   config, fix or remove it, and restart k3s.
+3. Confirm `crictl` talks to the CRI again and the node is `Ready`.
 
-The check verifies the runtime is genuinely healthy: the bad override removed,
-containerd active, `crictl` connecting, and the node back to `Ready`.
+The check verifies the runtime is genuinely healthy: k3s active, `crictl`
+connecting, and the node back to `Ready`. (Rebooting the lab also clears the
+break, so a lab left broken still comes back.)
 
 <figure class="lesson-diagram">
 <img src="/diagrams/containerd-down-runtime.svg" alt="containerd-down runtime diagram" loading="lazy">

@@ -2,9 +2,9 @@
 kind: lesson
 title: 'kubelet down: a node goes NotReady from the host up'
 description: |
-  A worker's kubelet won't start — the node has gone NotReady and its pods are
+  The node's kubelet won't start — the node has gone NotReady and its pods are
   stranded. This is the failure M8's node-notready triage points at but can't
-  reach: someone left an invalid flag in the kubelet's extra-args file, not
+  reach: someone left an invalid flag in the kubelet's extra args, not
   anything the API can see. Diagnose it with journalctl and systemctl the way
   you would at 3am, clear the bad config, and bring the node back Ready.
 name: kubelet-down
@@ -15,77 +15,72 @@ playground:
 tasks:
   init_scenario:
     init: true
-    machine: node-01
+    machine: cplane-01
     user: root
     timeout_seconds: 180
     run: |
       set -euo pipefail
-      DEF=/etc/default/kubelet
-      BASE=/root/kubelings-kubelet-def.bak
+      D=/etc/rancher/k3s/config.yaml.d
+      F=$D/40-kubelet-extra-args.yaml
 
-      # Plant the fault a real operator leaves behind: an invalid flag in the
-      # kubelet's extra-args file. kubeadm splices $KUBELET_EXTRA_ARGS (sourced
-      # from here) into the kubelet ExecStart, so it now dies at startup with
-      # "unknown flag" and systemd holds it in a crash loop.
-      # The backup is taken once, so a re-run starts again from the original.
-      [ -e "$BASE" ] || cp "$DEF" "$BASE"
-      cp "$BASE" "$DEF"
-      if grep -q '^KUBELET_EXTRA_ARGS=' "$DEF"; then
-        sed -i 's|^KUBELET_EXTRA_ARGS=.*|KUBELET_EXTRA_ARGS=--kubelings-nonexistent-flag=1|' "$DEF"
-      else
-        echo 'KUBELET_EXTRA_ARGS=--kubelings-nonexistent-flag=1' >>"$DEF"
-      fi
+      # The lab terminal runs as learner; this is how it gets root on the node.
+      echo 'root:kubelings' | /usr/sbin/chpasswd
 
-      systemctl restart kubelet >/dev/null 2>&1 || true
+      # tmpfiles runs before k3s at boot, so a reboot clears the break and a lab
+      # left broken still comes back with a working node.
+      echo "r $F" >/etc/tmpfiles.d/kubelings-kubelet-down.conf
 
-      echo "node-01's kubelet is crash-looping and will not stay up."
+      # Plant the fault a real operator leaves behind: an extra kubelet flag the
+      # binary doesn't know. k3s runs the kubelet in-process, so the whole k3s
+      # service exits at startup and systemd keeps restarting it.
+      mkdir -p "$D"
+      cat >"$F" <<'EOF'
+      # Extra kubelet flags, rolled out with change ticket OPS-5120.
+      kubelet-arg+:
+        - kubelings-nonexistent-flag=1
+      EOF
+      systemctl restart k3s >/dev/null 2>&1 || true
+
+      echo "This node's kubelet is crash-looping and will not stay up."
+      echo "On k3s the kubelet lives inside the k3s service, so kubectl is down too."
       echo
-      echo "From cplane-01 the node is going NotReady. Get on node-01 and find"
-      echo "out why the kubelet won't come up:"
-      echo "    systemctl status kubelet"
-      echo "    journalctl -u kubelet -n 40 --no-pager"
+      echo "Get root on the node and find out why it won't come up:"
+      echo "    su -                              # password: kubelings"
+      echo "    systemctl status k3s"
+      echo "    journalctl -u k3s -n 200 --no-pager | grep -i kubelet"
       echo
-      echo "The service log names the problem. Fix the host, then restart the"
-      echo "kubelet and confirm node-01 is Ready again."
-      echo "(original extra-args file backed up at $BASE)"
+      echo "The service log names the problem. Fix the config under /etc/rancher/k3s/,"
+      echo "restart k3s, and confirm the node is Ready again."
   verify_done:
     needs:
       - init_scenario
-    machine: node-01
+    machine: cplane-01
     user: root
+    timeout_seconds: 120
     run: |
-      DEF=/etc/default/kubelet
-      CONF=/etc/kubernetes/kubelet.conf
-
-      if grep -q 'kubelings-nonexistent-flag' "$DEF" 2>/dev/null; then
-        echo "not yet: the invalid flag is still in $DEF."
-        echo "         journalctl -u kubelet shows the flag it chokes on. Remove it"
-        echo "         from KUBELET_EXTRA_ARGS, then restart the kubelet."
+      if grep -rqs 'kubelings-nonexistent-flag' /etc/rancher/k3s/; then
+        echo "not yet: the invalid kubelet flag is still in the k3s config:"
+        grep -rls 'kubelings-nonexistent-flag' /etc/rancher/k3s/ | sed 's/^/           /'
+        echo "         journalctl -u k3s shows the flag it chokes on. Remove it,"
+        echo "         then: systemctl restart k3s"
         exit 1
       fi
 
-      if ! systemctl is-active --quiet kubelet; then
-        echo "not yet: the kubelet on node-01 isn't running."
-        echo "         systemctl status kubelet ; journalctl -u kubelet -n40 --no-pager"
+      if ! systemctl is-active -q k3s; then
+        echo "not yet: the config is clean, but k3s (and its kubelet) isn't running."
+        echo "         systemctl restart k3s ; journalctl -u k3s -n 50 --no-pager"
         exit 1
       fi
 
-      if [ ! -s "$CONF" ]; then
-        echo "not yet: no $CONF on node-01 — this node isn't a cluster member."
-        exit 1
-      fi
-
-      # The Node authorizer lets a kubelet read its OWN node object. Use the
-      # node's own credential to prove the cluster now considers it Ready.
-      ready="$(kubectl --kubeconfig="$CONF" get node node-01 \
-        -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null || true)"
+      ready="$(kubectl --request-timeout=5s get nodes \
+        -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
       if [ "$ready" != "True" ]; then
-        echo "not yet: kubelet is up but node-01 is Ready=$ready."
-        echo "         Give it a few seconds to post status, then re-check."
+        echo "not yet: k3s is up but the node is Ready=${ready:-unknown}."
+        echo "         Give the kubelet a few seconds to post status, then re-check."
         exit 1
       fi
 
-      echo "PASS — the bad flag is gone, the kubelet is running, and node-01 is Ready."
+      echo "PASS — the bad flag is gone, the kubelet is running, and the node is Ready."
       echo
-      kubectl --kubeconfig="$CONF" get node node-01 -o wide 2>/dev/null || true
+      kubectl get nodes -o wide 2>/dev/null || true
 ---

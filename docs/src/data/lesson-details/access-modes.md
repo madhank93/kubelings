@@ -25,7 +25,7 @@ Unpack the deadlock:
 
 - The shared PVC is **ReadWriteOnce** — mountable read-write by **one node** at
   a time (not one pod — one *node*; two pods on the same node can share it).
-- This cluster's `standard` class is node-local storage: once bound, the volume
+- This cluster's default StorageClass is node-local storage: once bound, the volume
   physically lives on the node where the first pod landed.
 - Anti-affinity *requires* pod 2 on a **different** node… where the volume can
   never be.

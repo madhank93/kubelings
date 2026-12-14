@@ -17,51 +17,68 @@ tasks:
     init: true
     machine: cplane-01
     user: root
-    timeout_seconds: 360
+    timeout_seconds: 420
     run: |
       set -euo pipefail
-      BASE=/etc/kubernetes/kubelings-falco-baseline
       export HOME=/root
-      export KUBECONFIG=/etc/kubernetes/admin.conf
-      export PATH="/root/.arkade/bin:$PATH"
+      # helm reads kubeconfig itself; k3s keeps it outside root's home.
+      [ -n "${KUBECONFIG:-}" ] || [ -s "$HOME/.kube/config" ] || export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+      BASE=/var/lib/kubelings/falco-baseline
+      # Undo node state other lessons plant (cordons, taints, labels). A tainted
+      # node keeps pods Pending, and NoExecute also stalls the namespace delete.
+      for n in $(kubectl get nodes -o name); do
+        kubectl uncordon "${n#node/}" >/dev/null
+        kubectl taint node "${n#node/}" dedicated- >/dev/null 2>&1 || true
+        kubectl taint node "${n#node/}" kubelings/maintenance- >/dev/null 2>&1 || true
+        kubectl label node "${n#node/}" kubelings/rack- kubelings.dev/maintenance-done- >/dev/null
+      done
 
-      # Falco installs with Helm; this node doesn't ship Helm, so fetch a
-      # pinned-enough binary via arkade (already on the box).
+      # helm is not preinstalled on this node — pin and verify it ourselves.
+      HELM_VERSION=v3.16.4
       if ! command -v helm >/dev/null 2>&1; then
-        echo "Fetching Helm (via arkade)..."
-        arkade get helm --quiet >/dev/null 2>&1 || true
+        echo "Fetching Helm ${HELM_VERSION}..."
+        curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" -o /tmp/helm.tgz
+        curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" \
+          | awk '{print $1"  /tmp/helm.tgz"}' | sha256sum -c - >/dev/null
+        tar xzf /tmp/helm.tgz -C /tmp
+        install /tmp/linux-amd64/helm /usr/local/bin/helm
       fi
-      HELM="$(command -v helm || echo /root/.arkade/bin/helm)"
 
-      # A values file, not --set-file: Helm v4's escaped-dot map keys are
-      # brittle, and this is how you'd pin real config anyway.
+      # A values file, not --set-file: this is how you'd pin real config anyway.
+      # Requests are trimmed to fit a 2-CPU / 4 GiB node; the chart's default
+      # CRI socket list already includes k3s's /run/k3s/containerd/containerd.sock.
       cat >/tmp/falco-values.yaml <<'VALUES'
       driver:
         kind: modern_ebpf
       tty: true
+      resources:
+        requests: {cpu: 50m, memory: 128Mi}
+        limits: {memory: 512Mi}
+      falcoctl:
+        artifact:
+          follow:
+            enabled: false
       VALUES
 
       echo "Installing Falco (modern eBPF) as a DaemonSet — one privileged"
-      echo "sensor per node; this pulls the probe, ~1-2 min..."
-      "$HELM" repo add falcosecurity https://falcosecurity.github.io/charts >/dev/null 2>&1 || true
-      "$HELM" repo update >/dev/null 2>&1 || true
-      "$HELM" upgrade --install falco falcosecurity/falco \
+      echo "sensor per node; this pulls the images and rules, ~1-2 min..."
+      helm upgrade --install falco falco \
+        --repo https://falcosecurity.github.io/charts --version 9.2.2 \
         --namespace falco --create-namespace \
         -f /tmp/falco-values.yaml >/dev/null
-
       kubectl -n falco rollout status ds/falco --timeout=300s
 
       # A fresh container for the learner to exec into.
       kubectl delete pod alarm-test --ignore-not-found --wait=true >/dev/null
-      kubectl run alarm-test --image=busybox:1.36 --restart=Never \
-        -- sleep 3600 >/dev/null 2>&1 || true
-      kubectl wait --for=condition=Ready pod/alarm-test --timeout=60s >/dev/null 2>&1 || true
+      kubectl run alarm-test --image=busybox:1.36 --restart=Never -- sleep 3600 >/dev/null
+      kubectl wait --for=condition=Ready pod/alarm-test --timeout=60s >/dev/null
 
-      # Baseline: shell-in-container alerts naming alarm-test right now (zero —
-      # nobody has exec'd yet). The check passes only once this count goes up.
+      # Baseline: shell-in-container alerts naming alarm-test right now. The
+      # check passes only once this count goes up.
       base_count="$(kubectl -n falco logs -l app.kubernetes.io/name=falco \
         --tail=-1 2>/dev/null | grep 'k8s_pod_name=alarm-test' \
         | grep -ciE 'shell (was spawned|in a container)' || true)"
+      mkdir -p "$(dirname "$BASE")"
       printf 'ALERT_BASELINE=%s\n' "${base_count:-0}" >"$BASE"
       chmod 600 "$BASE"
 
@@ -71,15 +88,15 @@ tasks:
       echo "Matching alerts so far: ${base_count:-0}."
       echo
       echo "Make the rule fire by getting a real interactive shell inside the"
-      echo "container. (baseline in $BASE — don't edit it, the check reads it)"
+      echo "container."
   verify_done:
     needs:
       - init_scenario
     machine: cplane-01
     user: root
     run: |
-      BASE=/etc/kubernetes/kubelings-falco-baseline
-      export KUBECONFIG=/etc/kubernetes/admin.conf
+      BASE=/var/lib/kubelings/falco-baseline
+      [ -n "${KUBECONFIG:-}" ] || [ -s "${HOME:-/root}/.kube/config" ] || export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
       if [ ! -s "$BASE" ]; then
         echo "not yet: baseline file $BASE is missing — re-run init for this lesson."

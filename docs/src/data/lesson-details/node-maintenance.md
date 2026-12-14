@@ -1,6 +1,6 @@
 ## The situation
 
-A kernel patch is due on one worker. Which one:
+A kernel patch is due on a node. Which one:
 
 ```sh
 kubectl -n kubelings get configmap maintenance-target -o jsonpath='{.data.node}'
@@ -12,6 +12,13 @@ The target runs two tenants: the `node-agent` DaemonSet pod and the
 (`pdb-blocks-drain`) a drain *hanging* was the problem to fix. This time
 the drain is the job — done in the right order, with eyes open at each
 refusal.
+
+This lab is a **single-node** cluster, which makes the stakes plain: the
+node you're draining is the only place any pod can run. Every evicted pod —
+`orders-batch`, and CoreDNS and the other system pods with it — sits
+`Pending` until you uncordon. On a real fleet the same evictions land on the
+other nodes; here they wait, and that waiting is exactly what maintenance
+without spare capacity looks like.
 
 <figure class="lesson-diagram">
 <img src="/diagrams/node-maintenance-sequence.svg" alt="node-maintenance sequence diagram" loading="lazy">
@@ -52,8 +59,12 @@ NODE=$(kubectl -n kubelings get cm maintenance-target -o jsonpath='{.data.node}'
 
    ```sh
    kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data
-   kubectl -n kubelings get pods -o wide    # orders-batch reborn elsewhere
+   kubectl -n kubelings get pods -o wide    # orders-batch replacement: Pending
    ```
+
+   The replacement `orders-batch` pod is a *new* pod (new name, new UID)
+   with nowhere to go: the only node is cordoned. On a multi-node cluster it
+   would already be Running on another node.
 
 3. **Maintain** — the pretend patch. In this drill: label the node as the
    maintenance record:
@@ -66,4 +77,5 @@ NODE=$(kubectl -n kubelings get cm maintenance-target -o jsonpath='{.data.node}'
 
    ```sh
    kubectl uncordon $NODE
+   kubectl -n kubelings get pods -o wide    # the replacement schedules now
    ```

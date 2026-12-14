@@ -5,13 +5,14 @@ name: kubeadm-bootstrap-unit
 ---
 
 
-> **☁ iximiuz Labs only.** kubeadm runs as root on real machines — host-level,
-> outside the kubectl sandbox — so this can't run on your local `kind` cluster.
-> Read the full `init → join` runbook below; then, since this playground is
-> *already* a live cluster (you can't re-`init` one), the drill at the bottom
-> exercises the **join half for real**: `init` tears worker `node-02` out, and
-> you bring it back with a fresh `kubeadm join`. Upgrades are deliberately *not*
-> here — that's M8.7 (`upgrade-runbook`), same tool, different day.
+> **Root on the node.** Bootstrapping runs as root on real machines —
+> host-level, outside the kubectl sandbox. Read the full kubeadm
+> `init → join` runbook below; then, since this lab is *already* a live
+> single-node k3s cluster (you can't re-`init` one), the drill at the bottom
+> exercises the **join half for real**: you mint the credentials a new worker
+> needs and write its join command. The lab terminal runs as `learner`; `su -`
+> (password `kubelings`) gives you root. Upgrades are deliberately *not* here
+> — that's M8.7 (`upgrade-runbook`), same tool, different day.
 
 ## What kubeadm is (and isn't)
 
@@ -140,27 +141,44 @@ iptables yourself — reset tells you what it left behind).
 - CKA's Installation & Configuration domain (~25%) is this page plus the
   upgrade runbook (M8.7) and HA (next lesson).
 
+## The same join on k3s
+
+This lab runs **k3s**, which folds kubeadm's ceremony into its own binary —
+`k3s server` is the `init`, `k3s agent` is the `join`, and the CNI (Flannel)
+ships built in. The join credentials are the same two ideas:
+
+```sh
+k3s token create --ttl 2h          # a bootstrap token, the same kind kubeadm makes
+# K10<sha256 of the cluster CA>::<id>.<secret>
+k3s agent --server https://<server>:6443 --token K10…::<id>.<secret>
+```
+
+The `<id>.<secret>` part is an ordinary Kubernetes bootstrap token — a
+`bootstrap-token-<id>` Secret in `kube-system`, with an expiry, listed by
+`k3s token list`. The `K10<hash>::` prefix is k3s's ca-cert-hash, folded into
+the token: the joining agent fetches the server's CA, hashes it, and refuses
+to continue if it doesn't match. Token = *may I?*, hash = *is this really
+you?* — exactly kubeadm's split.
+
 ## Your turn
 
-You can't `kubeadm init` a cluster that's already running — so this drill is
-the other half of the ceremony, the one you actually repeat in production:
-**join**. `init` ran `kubeadm reset` on worker `node-02` and stopped its
-kubelet. From `cplane-01` it now reads NotReady and then disappears
-altogether — no `kubelet.conf`, no PKI, no membership.
+You can't `init` a cluster that's already running, and this lab has no second
+machine to join — so this drill is the part of the join you do on the control
+plane, the part people get wrong: **minting the ticket**. `init` revoked every
+bootstrap token on the cluster (the one printed at install time leaked into a
+chat log). A new worker is waiting.
 
-Bring it back Ready, using the real bootstrap-token flow:
+Hand it a working join command:
 
-1. On **cplane-01**, drop the stale Node object first —
-   `kubectl delete node node-02`. (A reset node's API object lingers as
-   `Ready`; skip this and the join aborts with *"a Node named node-02 already
-   exists"*. Removing a dead node before re-provisioning is the real runbook.)
-2. Still on **cplane-01**, mint a join ticket — the printed command carries a
-   fresh token *and* the CA cert hash: `kubeadm token create --print-join-command`.
-3. Run that `kubeadm join …` line on **node-02**, as root.
-4. Watch node-02 go from gone → NotReady → Ready as the CNI DaemonSet lands.
+1. Get root (`su -`) and mint a fresh bootstrap token **that expires** —
+   `k3s token create --ttl <duration>`.
+2. Write the full join command the worker would run into
+   `/root/join-command.txt`: `k3s agent --server https://<this node's IP>:6443
+   --token <the token you minted>`.
 
-The check runs on node-02 and passes once it holds a *freshly issued*
-`kubelet.conf` (newer than the reset) and the cluster reports it Ready.
+The check reads that file and proves the token would really work: it carries
+this cluster's CA hash, it authenticates to the API server as a bootstrap
+token, and it has an expiry.
 
 <!-- d2:join -->
 ```text
@@ -190,36 +208,25 @@ The check runs on node-02 and passes once it holds a *freshly issued*
 <details>
 <summary>Hint</summary>
 
-Two machines, two roles — the same split the runbook describes.
-
-First clear the corpse: the reset node still has a `Ready` Node object in the
-API (kubeadm reset can't always remove it, and node-02 has no admin
-credentials to do so itself). `kubeadm join` refuses to reuse the name:
+Tokens expire by design and the old ones are revoked, so don't hunt for the
+one printed when this cluster was built — mint a new one. `k3s token create`
+prints the whole token, CA hash included:
 
 ```sh
-# on cplane-01
-kubectl delete node node-02
-```
-
-The **token expires in 24h**, so don't hunt for the one `init` printed when
-this cluster was built; mint a new one. `--print-join-command` hands you the
-whole line, both credentials already filled in:
-
-```sh
-# still on cplane-01
-kubeadm token create --print-join-command
-# -> kubeadm join <api>:6443 --token <fresh> --discovery-token-ca-cert-hash sha256:<hash>
+k3s token create --ttl 2h --description "new worker"
+# -> K10<hash>::<id>.<secret>
+k3s token list                     # it's there, with its expiry
+hostname -I                        # an address the worker can reach
 ```
 
 ```sh
-# on node-02, as root — paste that exact line
-kubeadm join <api>:6443 --token <fresh> --discovery-token-ca-cert-hash sha256:<hash>
+echo "k3s agent --server https://<ip>:6443 --token K10<hash>::<id>.<secret>" \
+  >/root/join-command.txt
 ```
 
-You do **not** re-install a CNI: it's a DaemonSet that already exists
-cluster-wide and schedules onto node-02 the moment it registers — which is
-why NotReady flips to Ready on its own after a few seconds. Watch from
-cplane-01: `kubectl get nodes -w`.
+`--ttl 0` makes a token that never expires — the opposite of what you want for
+a join ticket. kubeadm's equivalent is `kubeadm token create
+--print-join-command`, which prints the whole `kubeadm join` line for you.
 
 </details>
 
@@ -238,36 +245,41 @@ Solve the task above — this check turns green once verification passes.
 <details>
 <summary>Solution</summary>
 
+```sh
+su -                                          # password: kubelings
+
+# mint an expiring bootstrap token; k3s prefixes it with the CA hash
+tok=$(k3s token create --ttl 2h --description "new worker")
+k3s token list
+
+# the line the new worker runs, as root
+echo "k3s agent --server https://$(hostname -I | cut -d' ' -f1):6443 --token $tok" \
+  >/root/join-command.txt
+cat /root/join-command.txt
+```
+
+On a kubeadm cluster the same step is one command on the control plane:
 
 ```sh
-# --- on cplane-01: remove the stale Node object, then mint a fresh join command
-kubectl delete node node-02
 kubeadm token create --print-join-command
-# copy the printed 'kubeadm join …' line
-
-# --- on node-02, as root: run exactly that line
-kubeadm join 10.0.0.10:6443 --token abcdef.0123456789abcdef \
-  --discovery-token-ca-cert-hash sha256:1234…
-# [preflight] … [kubelet-start] … 'This node has joined the cluster'
-
-# (a failed/partial join leaves state behind — 'kubeadm reset -f' on node-02
-#  and try again if preflight complains about existing files)
-
-# --- back on cplane-01: watch it come Ready (CNI DaemonSet lands on its own)
-kubectl get nodes -w
-# node-02   NotReady   <none>   5s    ->   Ready   <none>   25s
+# kubeadm join 10.0.0.10:6443 --token abcdef.0123456789abcdef \
+#   --discovery-token-ca-cert-hash sha256:1234…
 ```
+
+and on the worker, `kubeadm join …` with exactly that line. (A reset node's
+stale Node object has to go first — `kubectl delete node <name>` — or the join
+aborts with *"a Node named … already exists"*.)
 
 ## Root cause, restated
 
 There was no failure to diagnose here — the point is muscle memory for the
-one kubeadm operation you genuinely repeat: adding a node. Everything that
-made it work is something the module already taught you to see. The **token**
-answered "may this machine join?" and the **ca-cert-hash** answered "is this
-the right cluster?" — two credentials, two questions. The node's kubelet then
-requested its own client cert via CSR (the TLS bootstrap, `Node,RBAC` scoped),
-wrote `/etc/kubernetes/kubelet.conf`, and started. And you touched the CNI
-exactly zero times: it's a DaemonSet, so it found the new node by itself —
-the same reason "NotReady until a CNI exists" from M4.10 runs in reverse here.
+one bootstrap operation you genuinely repeat: adding a node. The **token**
+answers "may this machine join?" and expires so a leaked one stops working;
+the **CA hash** answers "is this the right cluster?" so a MITM can't hand the
+new kubelet a fake control plane. Once a node presents both, its kubelet
+requests its own client cert via CSR (the TLS bootstrap, `Node,RBAC` scoped),
+writes its kubeconfig, and starts — and the CNI DaemonSet finds the new node
+by itself, the same reason "NotReady until a CNI exists" from M4.10 runs in
+reverse.
 
 </details>
